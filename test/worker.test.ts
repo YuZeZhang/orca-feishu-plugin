@@ -14272,3 +14272,42 @@ test('mapping.send tells the user to verify the chat after uncertain timeout or 
     }
   }
 })
+
+test('mapping.send accepts exactly 4000 characters at the direct-send boundary', async () => {
+  const channel = fakeChannel([])
+  const sends: Array<{ input: unknown; options: unknown }> = []
+  Object.assign(channel.channel, {
+    async send(_chat: string, input: unknown, options: unknown) {
+      sends.push({ input, options })
+      return { messageId: 'om_4000' }
+    }
+  })
+  const { worker } = await connectedMappingWorker({
+    storage: {
+      mappings: {
+        oc_limit: {
+          orcaChatId: 'chat-dm',
+          updatedAt: 100,
+          scope: { chatType: 'p2p', botName: 'TestBot' }
+        }
+      }
+    },
+    channel,
+    cli: mappingCli([]).cli,
+    config: { replyCardMode: 'classic' }
+  })
+  try {
+    const text = 'a'.repeat(4000)
+    const result = (await worker.request('mapping.send', {
+      key: 'oc_limit',
+      text,
+      clientRequestId: 'limit-4000'
+    })) as ActionResult
+    assert.equal(result.ok, true)
+    assert.equal(sends.length, 1)
+    assert.deepEqual(sends[0]!.input, { markdown: text })
+  } finally {
+    main.resetRuntimeOverrides()
+    await worker.deactivate()
+  }
+})
