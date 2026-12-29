@@ -3503,13 +3503,21 @@ class FeishuBridgeRuntime {
     })
   }
 
-  private describePanelSendError(error: unknown): string {
-    const code = (error as { code?: unknown } | null | undefined)?.code
+  private describePanelSendError(error: unknown, rejectionCode?: string): string {
+    const rawCode = (error as { code?: unknown } | null | undefined)?.code
+    const code =
+      typeof rawCode === 'string' || typeof rawCode === 'number' ? rawCode : rejectionCode
     if (code === 'permission_denied' || code === 403 || code === 99991672) {
       return '发送消息失败：应用缺少发送消息权限，请检查开发者后台配置。'
     }
     if (code === 'rate_limited' || code === 429) {
       return '发送消息失败：请求过于频繁，请稍后重试。'
+    }
+    if (code === 'format_error') {
+      return '发送消息失败：消息未发送（原因：format_error），请检查消息格式后重试。'
+    }
+    if (code === 'target_revoked') {
+      return '发送消息失败：消息未发送（原因：target_revoked），目标消息已撤回或不存在，请刷新后重试。'
     }
     if (code === 'not_connected' || code === 'send_timeout') {
       return '发送消息失败：网络或长连接暂时不可用，消息可能已发送，请先核对目标会话。'
@@ -3587,6 +3595,7 @@ class FeishuBridgeRuntime {
     const sendPromise = Promise.resolve().then(async (): Promise<ActionResult> => {
       let sent = 0
       let failure: unknown
+      let rejectionCode: string | undefined
       let result: ActionResult | undefined
       try {
         const disconnected = () =>
@@ -3606,6 +3615,9 @@ class FeishuBridgeRuntime {
                 // A timeout may already have posted the card. Only an explicit
                 // rejection of the format or thread permits a second attempt.
                 const code = (error as { code?: unknown } | null)?.code
+                if (code === 'format_error' || code === 'target_revoked') {
+                  rejectionCode = code
+                }
                 if (code !== 'format_error' && !(options?.replyInThread && shouldRetryWithoutThread(error))) {
                   failure = error ?? new Error('Send failed')
                 }
@@ -3646,7 +3658,7 @@ class FeishuBridgeRuntime {
           partial: sent > 0,
           error: sent > 0
             ? '仅部分消息已发送，请先检查目标会话，再补发缺失内容。'
-            : this.describePanelSendError(error)
+            : this.describePanelSendError(error, rejectionCode)
         }
         return result
       } finally {

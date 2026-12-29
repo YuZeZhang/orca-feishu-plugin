@@ -14311,3 +14311,84 @@ test('mapping.send accepts exactly 4000 characters at the direct-send boundary',
     await worker.deactivate()
   }
 })
+
+test('mapping.send reports an explicit format rejection as not sent', async () => {
+  const channel = fakeChannel([])
+  let calls = 0
+  Object.assign(channel.channel, {
+    async send() {
+      calls += 1
+      const msg = 'The message does not support reply in thread.'
+      throw Object.assign(new Error(msg), {
+        code: 'format_error',
+        cause: { response: { status: 400, data: { code: 230071, msg } } }
+      })
+    }
+  })
+  const { worker } = await connectedMappingWorker({
+    storage: {
+      mappings: {
+        oc_reject_fmt: {
+          orcaChatId: 'chat-dm',
+          updatedAt: 100,
+          scope: { chatType: 'p2p', botName: 'TestBot' }
+        }
+      }
+    },
+    channel,
+    cli: mappingCli([]).cli
+  })
+  try {
+    const result = (await worker.request('mapping.send', {
+      key: 'oc_reject_fmt',
+      text: 'hello'
+    })) as ActionResult
+    assert.equal(result.ok, false)
+    assert.ok(calls >= 1)
+    assert.match(result.error ?? '', /消息未发送/)
+    assert.match(result.error ?? '', /format_error/)
+    assert.equal((result.error ?? '').includes('可能已发送'), false)
+  } finally {
+    main.resetRuntimeOverrides()
+    await worker.deactivate()
+  }
+})
+
+test('mapping.send reports a target_revoked rejection as not sent', async () => {
+  const channel = fakeChannel([])
+  let calls = 0
+  Object.assign(channel.channel, {
+    async send() {
+      calls += 1
+      throw Object.assign(new Error('The message was withdrawn.'), { code: 'target_revoked' })
+    }
+  })
+  const { worker } = await connectedMappingWorker({
+    storage: {
+      mappings: {
+        oc_reject_revoked: {
+          orcaChatId: 'chat-dm',
+          updatedAt: 100,
+          scope: { chatType: 'p2p', botName: 'TestBot' }
+        }
+      }
+    },
+    channel,
+    cli: mappingCli([]).cli
+  })
+  try {
+    const result = (await worker.request('mapping.send', {
+      key: 'oc_reject_revoked',
+      text: 'hello'
+    })) as ActionResult
+    assert.equal(result.ok, false)
+    assert.equal(calls, 1)
+    assert.match(result.error ?? '', /消息未发送/)
+    assert.match(result.error ?? '', /target_revoked/)
+    assert.equal((result.error ?? '').includes('可能已发送'), false)
+  } finally {
+    main.resetRuntimeOverrides()
+    await worker.deactivate()
+  }
+})
+
