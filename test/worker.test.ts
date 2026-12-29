@@ -14054,6 +14054,64 @@ test('v10 card callbacks keep a fixed class order: self-check, stop, multi form,
   }
 })
 
+test('mapping.send retries a topic format_error without replyInThread and logs only a reason code', async () => {
+  const key = 'oc_topic_fmt\u0000thread:om_root'
+  const channel = fakeChannel([])
+  const attempts: Array<{ input: unknown; options: unknown }> = []
+  const draft = 'TOPIC_FORMAT_SECRET_BODY_777'
+  Object.assign(channel.channel, {
+    async send(
+      _chat: string,
+      input: unknown,
+      options?: { replyTo?: string; replyInThread?: boolean }
+    ) {
+      attempts.push({ input, options })
+      if (options?.replyInThread) {
+        throw Object.assign(new Error('reply_in_thread is not supported'), {
+          code: 'format_error',
+          cause: { status: 400, data: { code: 230001, msg: 'invalid reply_in_thread' } }
+        })
+      }
+      return { messageId: 'om_topic_plain' }
+    }
+  })
+  const { worker } = await connectedMappingWorker({
+    storage: {
+      mappings: {
+        [key]: {
+          orcaChatId: 'chat-topic',
+          updatedAt: 200,
+          scope: { chatType: 'group', botName: 'TestBot', threadKey: 'om_root' }
+        }
+      }
+    },
+    channel,
+    cli: mappingCli([]).cli,
+    config: { groupsEnabled: true, replyCardMode: 'classic' }
+  })
+  try {
+    const result = (await worker.request('mapping.send', {
+      key,
+      text: draft,
+      clientRequestId: 'fmt-1'
+    })) as ActionResult
+    assert.equal(result.ok, true)
+    assert.equal(attempts.length, 2)
+    assert.deepEqual(attempts[0]!.options, { replyTo: 'om_root', replyInThread: true })
+    assert.deepEqual(attempts[1]!.options, { replyTo: 'om_root' })
+    const logs = (await worker.request('logs.list', { profileId: 'default' })) as {
+      entries: Array<{ message: string }>
+    }
+    const all = [...worker.logs, ...logs.entries.map((entry) => entry.message)].join('\n')
+    assert.match(all, /话题回复失败，降级为普通回复（原因：format_error）/)
+    assert.equal(all.includes(draft), false)
+    assert.equal(all.includes('reply_in_thread'), false)
+  } finally {
+    main.resetRuntimeOverrides()
+    await worker.deactivate()
+  }
+})
+
 test('mapping.send caches a partial failure by clientRequestId and sends fresh with a new id', async () => {
   const key = 'oc_partial'
   const channel = fakeChannel([])

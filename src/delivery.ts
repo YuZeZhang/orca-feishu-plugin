@@ -87,6 +87,12 @@ export interface DeliveryOptions {
   log?: (message: string, level?: LogLevel) => void
   /** Dedupe keys retained for the process lifetime. */
   maxDedupeKeys?: number
+  /**
+   * Also treat a `format_error` whose reason explicitly names the thread/topic
+   * parameter as retryable without `replyInThread`. Off by default so the bot
+   * reply path keeps its existing format-error fallback semantics.
+   */
+  retryThreadFormatError?: boolean
 }
 
 const DEFAULT_MAX_DEDUPE_KEYS = 500
@@ -140,6 +146,43 @@ export function shouldRetryWithoutThread(error: unknown): boolean {
     /support|unsupported|not support|incompatible|invalid|reject|失败/i.test(detail)
 }
 
+function errorDetailText(error: unknown): string {
+  const parts: string[] = []
+  const visit = (value: unknown, depth: number): void => {
+    if (depth > 4 || value === null || value === undefined) return
+    if (typeof value === 'string') {
+      parts.push(value)
+      return
+    }
+    if (typeof value !== 'object') return
+    const record = value as Record<string, unknown>
+    for (const key of ['message', 'msg', 'code', 'error']) {
+      const field = record[key]
+      if (typeof field === 'string') parts.push(field)
+    }
+    for (const key of ['cause', 'context', 'data', 'response']) {
+      if (key in record) visit(record[key], depth + 1)
+    }
+  }
+  visit(error, 0)
+  return parts.join(' ')
+}
+
+/**
+ * `@larksuite/channel` 0.7.1 classifies HTTP 400 / Feishu 230001/230002 as
+ * `format_error`, which `shouldRetryWithoutThread` deliberately never retries.
+ * For the panel's direct-send path only, allow one retry without
+ * `replyInThread` when the rejection explicitly names the thread/topic field.
+ */
+export function shouldRetryWithoutThreadOnFormatError(error: unknown): boolean {
+  if (errorCodeOf(error) !== 'format_error') return false
+  const detail = errorDetailText(error)
+  if (!/reply_in_thread|replyInThread|\bthread\b|\btopic\b|话题/i.test(detail)) return false
+  return /support|unsupported|not\s+support|incompatible|invalid|reject|not\s+allowed|disallow|unrecognized|不允许|不支持|无效|失败/i.test(
+    detail
+  )
+}
+
 function isPermissionFailure(error: unknown): boolean {
   const code = errorCodeOf(error)
   if (code === 403 || code === 'permission_denied' || code === 99991672) return true
@@ -164,6 +207,7 @@ export class Delivery {
   private readonly ownMessages: OwnMessageIds | undefined
   private readonly log: (message: string, level?: LogLevel) => void
   private readonly maxDedupeKeys: number
+  private readonly retryThreadFormatError: boolean
   /** Insertion-ordered so the oldest key is evicted first. */
   private readonly delivered = new Set<string>()
 
@@ -176,6 +220,7 @@ export class Delivery {
       typeof options.maxDedupeKeys === 'number' && options.maxDedupeKeys > 0
         ? options.maxDedupeKeys
         : DEFAULT_MAX_DEDUPE_KEYS
+    this.retryThreadFormatError = options.retryThreadFormatError === true
   }
 
   /** True when this exact logical message already went out. */
@@ -363,11 +408,10 @@ export class Delivery {
     try {
       return await this.channel.send(target, input, options)
     } catch (error) {
-      if (
-        options?.replyInThread !== true ||
-        this.isStopped() ||
-        !shouldRetryWithoutThread(error)
-      ) {
+      const retryable =
+        shouldRetryWithoutThread(error) ||
+        (this.retryThreadFormatError && shouldRetryWithoutThreadOnFormatError(error))
+      if (options?.replyInThread !== true || this.isStopped() || !retryable) {
         throw error
       }
       this.log(`话题回复失败，降级为普通回复：${describeError(error)}`, 'warn')

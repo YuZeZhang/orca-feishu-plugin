@@ -3613,7 +3613,10 @@ class FeishuBridgeRuntime {
               }
             }
           },
-          { isStopped: () => disconnected() || failure !== undefined }
+          {
+            isStopped: () => disconnected() || failure !== undefined,
+            retryThreadFormatError: true
+          }
         )
         const delivered = await delivery.sendReply(chatId, cleaned, {
           mode: instance.profile.replyCardMode,

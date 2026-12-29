@@ -393,3 +393,74 @@ test('an empty chat id is never sent and a platform error never throws', async (
   const failed = await bad.send('oc_1', { text: 'hi' })
   assert.equal(failed.delivered, false)
 })
+
+test('a format_error naming reply_in_thread retries once with only replyTo when opted in', async () => {
+  const sent: Sent[] = []
+  let threadedAttempts = 0
+  const port: DeliveryChannel = {
+    async send(chatId, input, opts) {
+      if (opts?.replyInThread) {
+        threadedAttempts += 1
+        throw Object.assign(new Error('reply_in_thread is not supported'), {
+          code: 'format_error',
+          cause: { status: 400, data: { code: 230001, msg: 'invalid reply_in_thread' } }
+        })
+      }
+      sent.push({ chatId, input, options: opts })
+      return { messageId: 'm-1' }
+    }
+  }
+  const logs: string[] = []
+  const delivery = new Delivery(port, {
+    log: (message) => logs.push(message),
+    retryThreadFormatError: true
+  })
+  const result = await delivery.send(
+    'oc_1',
+    { text: 'SECRET_DRAFT_BODY' },
+    { replyTo: 'om_root', replyInThread: true, dedupeKey: 'k-format' }
+  )
+  assert.equal(result.delivered, true)
+  assert.equal(threadedAttempts, 1)
+  assert.deepEqual(sent[0]!.options, { replyTo: 'om_root' })
+  const joined = logs.join('\n')
+  assert.match(joined, /降级为普通回复（原因：format_error）/)
+  assert.equal(joined.includes('SECRET_DRAFT_BODY'), false)
+  assert.equal(joined.includes('reply_in_thread'), false)
+})
+
+test('format_error thread retry is opt-in and ignores unrelated format errors', async () => {
+  let retried = 0
+  const threadedPort: DeliveryChannel = {
+    async send(_chatId, _input, opts) {
+      if (opts?.replyInThread) {
+        throw Object.assign(new Error('invalid reply_in_thread'), { code: 'format_error' })
+      }
+      retried += 1
+      return { messageId: 'm-1' }
+    }
+  }
+  const optedIn = new Delivery(threadedPort, { retryThreadFormatError: true })
+  assert.equal(
+    (await optedIn.send('oc_1', { text: 'hi' }, { replyTo: 'om_1', replyInThread: true }))
+      .delivered,
+    true
+  )
+  assert.equal(retried, 1)
+  for (const [message, optIn] of [
+    ['reply_in_thread is not supported', false],
+    ['card 2.0 unsupported', true]
+  ] as const) {
+    let calls = 0
+    const port: DeliveryChannel = {
+      async send() {
+        calls += 1
+        throw Object.assign(new Error(message), { code: 'format_error' })
+      }
+    }
+    const delivery = new Delivery(port, { retryThreadFormatError: optIn })
+    const result = await delivery.send('oc_1', { text: 'hi' }, { replyTo: 'om_1', replyInThread: true })
+    assert.equal(result.delivered, false, message)
+    assert.equal(calls, 1, message)
+  }
+})
