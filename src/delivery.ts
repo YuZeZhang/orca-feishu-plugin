@@ -77,6 +77,8 @@ export interface DeliveryResult {
   deduped?: boolean
   /** True when the failure was a missing permission/scope, for a user hint. */
   permissionDenied?: boolean
+  /** Stable platform/SDK reason code; never includes the error body or draft. */
+  reason?: string
 }
 
 export interface DeliveryOptions {
@@ -97,11 +99,6 @@ export interface DeliveryOptions {
 
 const DEFAULT_MAX_DEDUPE_KEYS = 500
 
-function describeError(error: unknown): string {
-  if (error instanceof Error) return error.message
-  return String(error)
-}
-
 function errorCodeOf(error: unknown): string | number | undefined {
   if (!error || typeof error !== 'object') return undefined
   const record = error as { code?: unknown; status?: unknown; statusCode?: unknown }
@@ -109,6 +106,37 @@ function errorCodeOf(error: unknown): string | number | undefined {
     if (typeof value === 'string' || typeof value === 'number') return value
   }
   return undefined
+}
+
+/**
+ * Diagnostic reason code only. SDK errors can echo the draft or response body,
+ * so fallback logs must never include the raw error text.
+ */
+function errorReason(error: unknown): string {
+  const code = errorCodeOf(error)
+  return code === undefined ? 'unknown' : String(code)
+}
+
+function errorDetailText(error: unknown): string {
+  const parts: string[] = []
+  const visit = (value: unknown, depth: number): void => {
+    if (depth > 4 || value === null || value === undefined) return
+    if (typeof value === 'string') {
+      parts.push(value)
+      return
+    }
+    if (typeof value !== 'object') return
+    const record = value as Record<string, unknown>
+    for (const key of ['message', 'msg', 'code', 'error']) {
+      const field = record[key]
+      if (typeof field === 'string') parts.push(field)
+    }
+    for (const key of ['cause', 'context', 'data', 'response']) {
+      if (key in record) visit(record[key], depth + 1)
+    }
+  }
+  visit(error, 0)
+  return parts.join(' ')
 }
 
 const NO_THREAD_RETRY_CODES = new Set([
@@ -144,28 +172,6 @@ export function shouldRetryWithoutThread(error: unknown): boolean {
   const detail = `${typeof code === 'string' ? code : ''} ${message}`
   return /thread|topic|replyInThread|话题|回复/i.test(detail) &&
     /support|unsupported|not support|incompatible|invalid|reject|失败/i.test(detail)
-}
-
-function errorDetailText(error: unknown): string {
-  const parts: string[] = []
-  const visit = (value: unknown, depth: number): void => {
-    if (depth > 4 || value === null || value === undefined) return
-    if (typeof value === 'string') {
-      parts.push(value)
-      return
-    }
-    if (typeof value !== 'object') return
-    const record = value as Record<string, unknown>
-    for (const key of ['message', 'msg', 'code', 'error']) {
-      const field = record[key]
-      if (typeof field === 'string') parts.push(field)
-    }
-    for (const key of ['cause', 'context', 'data', 'response']) {
-      if (key in record) visit(record[key], depth + 1)
-    }
-  }
-  visit(error, 0)
-  return parts.join(' ')
 }
 
 /**
@@ -254,8 +260,9 @@ export class Delivery {
       this.remember(dedupeKey)
       return messageId ? { delivered: true, messageId } : { delivered: true }
     } catch (error) {
-      this.log(`外发消息失败：${describeError(error)}`, 'error')
-      return { delivered: false, permissionDenied: isPermissionFailure(error) }
+      const reason = errorReason(error)
+      this.log(`外发消息失败（原因：${reason}）。`, 'error')
+      return { delivered: false, permissionDenied: isPermissionFailure(error), reason }
     }
   }
 
@@ -279,7 +286,7 @@ export class Delivery {
       this.remember(dedupeKey)
       return true
     } catch (error) {
-      this.log(`markdown 发送失败，改用纯文本：${describeError(error)}`, 'warn')
+      this.log(`markdown 发送失败，改用纯文本（原因：${errorReason(error)}）。`, 'warn')
     }
     if (this.isStopped()) return false
     try {
@@ -287,7 +294,7 @@ export class Delivery {
       this.remember(dedupeKey)
       return true
     } catch (error) {
-      this.log(`纯文本发送失败：${describeError(error)}`, 'error')
+      this.log(`纯文本发送失败（原因：${errorReason(error)}）。`, 'error')
       return false
     }
   }
@@ -338,10 +345,16 @@ export class Delivery {
       )
       if (!result.delivered) {
         if (sent === 0) {
-          this.log('回复卡片发送失败，降级为原消息格式。', 'warn')
+          this.log(
+            `回复卡片发送失败，降级为原消息格式（原因：${result.reason ?? 'unknown'}）。`,
+            'warn'
+          )
           return this.sendReplyFallback(target, text, options)
         }
-        this.log('回复卡片部分发送失败，已停止后续卡片。', 'error')
+        this.log(
+          `回复卡片部分发送失败，已停止后续卡片（原因：${result.reason ?? 'unknown'}）。`,
+          'error'
+        )
         return false
       }
       sent += 1
@@ -414,7 +427,7 @@ export class Delivery {
       if (options?.replyInThread !== true || this.isStopped() || !retryable) {
         throw error
       }
-      this.log(`话题回复失败，降级为普通回复：${describeError(error)}`, 'warn')
+      this.log(`话题回复失败，降级为普通回复（原因：${errorReason(error)}）。`, 'warn')
       return await this.channel.send(
         target,
         input,

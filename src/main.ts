@@ -3593,8 +3593,8 @@ class FeishuBridgeRuntime {
           !this.isCurrentChannel(instance, channel) || instance.state !== 'connected'
         if (disconnected()) return { ok: false, error: '应用已断开或已删除。' }
 
-        // Keep delivery local to this request. SDK errors can echo the draft,
-        // so do not forward Delivery's diagnostic logger to the panel.
+        // Keep delivery local to this request. Delivery's logger only emits
+        // fixed fallback text plus reason codes, never SDK error bodies.
         const delivery = new Delivery(
           {
             send: async (target, input, options) => {
@@ -3615,7 +3615,9 @@ class FeishuBridgeRuntime {
           },
           {
             isStopped: () => disconnected() || failure !== undefined,
-            retryThreadFormatError: true
+            retryThreadFormatError: true,
+            log: (message, level) =>
+              this.logEvent(level ?? 'warn', 'mapping', message, instance.profile.id)
           }
         )
         const delivered = await delivery.sendReply(chatId, cleaned, {

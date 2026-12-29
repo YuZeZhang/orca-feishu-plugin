@@ -14112,6 +14112,62 @@ test('mapping.send retries a topic format_error without replyInThread and logs o
   }
 })
 
+test('mapping.send logs card and markdown fallbacks with reason codes only', async () => {
+  for (const mode of ['smart', 'classic'] as const) {
+    const channel = fakeChannel([])
+    const draft = 'FALLBACK_SECRET_BODY_888'
+    const attempts: string[] = []
+    Object.assign(channel.channel, {
+      async send(_chat: string, input: object) {
+        attempts.push(...Object.keys(input))
+        if ('card' in input) {
+          throw Object.assign(new Error(`card rejected ${draft}`), { code: 'format_error' })
+        }
+        if (mode === 'classic' && 'markdown' in input) {
+          throw Object.assign(new Error(`markdown rejected ${draft}`), { code: 'format_error' })
+        }
+        return { messageId: 'om_ok' }
+      }
+    })
+    const { worker } = await connectedMappingWorker({
+      storage: {
+        mappings: {
+          oc_fmt: {
+            orcaChatId: 'chat-dm',
+            updatedAt: 100,
+            scope: { chatType: 'p2p', botName: 'TestBot' }
+          }
+        }
+      },
+      channel,
+      cli: mappingCli([]).cli,
+      config: { replyCardMode: mode }
+    })
+    try {
+      const result = (await worker.request('mapping.send', {
+        key: 'oc_fmt',
+        text: draft
+      })) as ActionResult
+      assert.equal(result.ok, true)
+      assert.deepEqual(attempts, mode === 'smart' ? ['card', 'markdown'] : ['markdown', 'text'])
+      const logs = (await worker.request('logs.list', { profileId: 'default' })) as {
+        entries: Array<{ message: string }>
+      }
+      const all = [...worker.logs, ...logs.entries.map((entry) => entry.message)].join('\n')
+      if (mode === 'smart') {
+        assert.match(all, /回复卡片发送失败，降级为原消息格式（原因：format_error）/)
+      } else {
+        assert.match(all, /markdown 发送失败，改用纯文本（原因：format_error）/)
+      }
+      assert.equal(all.includes(draft), false)
+      assert.equal(all.includes('rejected'), false)
+    } finally {
+      main.resetRuntimeOverrides()
+      await worker.deactivate()
+    }
+  }
+})
+
 test('mapping.send caches a partial failure by clientRequestId and sends fresh with a new id', async () => {
   const key = 'oc_partial'
   const channel = fakeChannel([])

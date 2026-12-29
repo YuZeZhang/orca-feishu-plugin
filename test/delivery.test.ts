@@ -464,3 +464,29 @@ test('format_error thread retry is opt-in and ignores unrelated format errors', 
     assert.equal(calls, 1, message)
   }
 })
+
+test('fallback logs contain fixed text and reason codes, never SDK error bodies', async () => {
+  const sent: Sent[] = []
+  const port: DeliveryChannel = {
+    async send(chatId, input, opts) {
+      if ('card' in input) {
+        throw Object.assign(new Error('card rejected: SECRET_DRAFT_BODY'), { code: 'format_error' })
+      }
+      if ('markdown' in input) {
+        throw Object.assign(new Error('markdown rejected: SECRET_DRAFT_BODY'), {
+          code: 'format_error'
+        })
+      }
+      sent.push({ chatId, input, options: opts })
+      return { messageId: 'm-1' }
+    }
+  }
+  const logs: string[] = []
+  const delivery = new Delivery(port, { log: (message) => logs.push(message) })
+  assert.equal(await delivery.sendReply('oc_1', 'SECRET_DRAFT_BODY', { mode: 'smart' }), true)
+  assert.equal(sent.length, 1)
+  const joined = logs.join('\n')
+  assert.match(joined, /回复卡片发送失败，降级为原消息格式（原因：format_error）/)
+  assert.match(joined, /markdown 发送失败，改用纯文本（原因：format_error）/)
+  assert.equal(joined.includes('SECRET_DRAFT_BODY'), false)
+})
