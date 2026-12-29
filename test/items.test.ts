@@ -390,6 +390,8 @@ test('group relay instructions are shell-independent and keep the answer JSON ou
   assert.doesNotMatch(body, /--body-file\s+<\S+>/)
   assert.match(body, /文件工具/)
   assert.match(body, /绝对路径/)
+  assert.match(body, /只使用字母、数字、点、下划线、连字符、斜杠、反斜杠、冒号和空格/)
+  assert.match(body, /不要包含引号、美元符号、反引号、百分号和感叹号/)
   assert.match(body, /--body-file "BODY_FILE"/)
   assert.doesNotMatch(body, /--body-file BODY_FILE/)
   assert.match(body, /引号是命令的一部分/)
