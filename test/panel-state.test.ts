@@ -11,6 +11,7 @@ import {
   buildRefusedSaveInput,
   buildTextSaveInput,
   countDirtyTextKeys,
+  clearDirectSendFeedback,
   decideView,
   directSendBlockedByPartial,
   directSendSignature,
@@ -1814,7 +1815,7 @@ test('upgrade links accept only official launcher URLs with clientID and addons'
   }
 })
 
-test('direct send reuses its request id while the draft and binding are unchanged', () => {
+test('direct send reuses its request id while the Feishu target and normalized draft are unchanged', () => {
   const binding = {
     key: 'oc_chat\u0000thread:om_root',
     chatId: 'oc_chat',
@@ -1827,35 +1828,83 @@ test('direct send reuses its request id while the draft and binding are unchange
   const generate = () => `req-${++generated}`
   const first = resolveDirectSendRequest(undefined, signature, generate)
   assert.equal(first.requestId, 'req-1')
-  // Retrying the same draft against the same binding keeps the id so the
+  // Retrying the same draft against the same Feishu target keeps the id so the
   // worker's dedupe cache can answer without replaying delivered cards.
   const retry = resolveDirectSendRequest(first, signature, generate)
   assert.equal(retry.requestId, 'req-1')
   assert.equal(generated, 1)
-  // A content change, binding change, or a fresh state after success gets a new id.
-  const editedSignature = directSendSignature(binding, 'hello edited')
+  // Rebinding the Orca session/bot does not change the Feishu delivery target.
+  const reboundChat = { ...binding, orcaChatId: 'chat-2' }
+  const reboundBot = { ...binding, botName: 'OtherBot' }
+  assert.equal(directSendSignature(reboundChat, 'hello'), signature)
+  assert.equal(directSendSignature(reboundBot, 'hello'), signature)
+  // Whitespace, line endings and stripped control/format characters normalize
+  // to the same body as the worker does.
+  for (const draft of [
+    '  hello  ',
+    'hello\r\n',
+    '\thello\n',
+    'he\u0000llo',
+    'he\u200bllo'
+  ]) {
+    assert.equal(directSendSignature(binding, draft), signature, JSON.stringify(draft))
+  }
+  // A real normalized content change or a different Feishu target gets a new id.
+  const editedSignature = directSendSignature(binding, 'hello world')
   assert.notEqual(editedSignature, signature)
   assert.equal(resolveDirectSendRequest(first, editedSignature, generate).requestId, 'req-2')
-  const reboundSignature = directSendSignature({ ...binding, chatId: 'oc_other' }, 'hello')
-  assert.notEqual(reboundSignature, signature)
-  assert.equal(resolveDirectSendRequest(first, reboundSignature, generate).requestId, 'req-3')
+  const changedTarget = directSendSignature({ ...binding, chatId: 'oc_other' }, 'hello')
+  assert.notEqual(changedTarget, signature)
+  assert.equal(resolveDirectSendRequest(first, changedTarget, generate).requestId, 'req-3')
   assert.equal(resolveDirectSendRequest(undefined, signature, generate).requestId, 'req-4')
 })
 
-test('a partial delivery blocks resending only the unmodified draft', () => {
+test('a partial delivery keeps blocking after rebind, whitespace edits and edit-then-revert', () => {
   const binding = {
     key: 'oc_chat',
     chatId: 'oc_chat',
-    botName: 'TestBot',
-    orcaChatId: 'chat-1'
+    threadKey: 'om_root',
+    orcaChatId: 'chat-1',
+    botName: 'TestBot'
   }
   const signature = directSendSignature(binding, 'report')
-  const state = { partial: true, requestSignature: signature }
-  assert.equal(directSendBlockedByPartial(state, signature), true)
+  const state = { partial: true, requestSignature: signature, requestId: 'req-1' }
+  // Rebinding to another Orca chat keeps the same Feishu target and stays blocked.
+  const rebound = { ...binding, orcaChatId: 'chat-2' }
   assert.equal(
-    directSendBlockedByPartial(state, directSendSignature(binding, 'report edited')),
-    false
+    directSendBlockedByPartial(state, directSendSignature(rebound, 'report')),
+    true
   )
-  assert.equal(directSendBlockedByPartial({ partial: false, requestSignature: signature }, signature), false)
-  assert.equal(directSendBlockedByPartial(undefined, signature), false)
+  // Editing one character and then reverting to the original draft is blocked again.
+  const edited = directSendSignature(binding, 'report!')
+  assert.equal(directSendBlockedByPartial(state, edited), false)
+  assert.equal(directSendBlockedByPartial(state, signature), true)
+  // Adding or removing whitespace/newlines does not release the block.
+  for (const draft of [' report ', 'report\n', 'report\r\n', '\treport']) {
+    assert.equal(directSendSignature(binding, draft), signature, JSON.stringify(draft))
+    assert.equal(directSendBlockedByPartial(state, directSendSignature(binding, draft)), true)
+  }
+  // A real normalized content change releases the block and yields a new request id.
+  const changed = directSendSignature(binding, 'report updated')
+  assert.equal(directSendBlockedByPartial(state, changed), false)
+  const next = resolveDirectSendRequest(
+    { requestId: 'req-1', signature },
+    changed,
+    () => 'req-new'
+  )
+  assert.equal(next.requestId, 'req-new')
+  // Input edits clear transient feedback but keep partial/request identity.
+  const editedState = clearDirectSendFeedback({
+    sending: false,
+    sent: true,
+    error: 'partial failure',
+    partial: true,
+    requestId: 'req-1',
+    requestSignature: signature
+  })
+  assert.equal(editedState.sent, undefined)
+  assert.equal(editedState.error, undefined)
+  assert.equal(editedState.partial, true)
+  assert.equal(editedState.requestId, 'req-1')
+  assert.equal(editedState.requestSignature, signature)
 })

@@ -13,6 +13,7 @@ import type {
   StatusView
 } from '../protocol'
 import type { ReplyCardMode } from '../reply-card'
+import { normalizeDirectSendText } from '../text'
 import {
   isBlankAppProfile,
   normalizeAsyncReplyTitleCustom,
@@ -1360,21 +1361,21 @@ export interface DirectSendRequestState {
 }
 
 /**
- * Identity of one direct-send attempt: the binding target plus the raw draft.
- * Reusing the same `clientRequestId` while this stays unchanged lets the
- * worker's 60 s dedupe cache answer a retry without replaying delivered cards.
+ * Identity of one direct-send attempt: the Feishu delivery target (`key`,
+ * `chatId`, `threadKey`) plus the body normalized exactly as `mapping.send`
+ * does. Orca chat/bot rebinding and cosmetic whitespace or line-ending edits
+ * do not change the signature, so the worker's 60 s dedupe cache can still
+ * answer a retry without replaying delivered cards.
  */
 export function directSendSignature(
-  binding: Pick<SessionBindingView, 'key' | 'chatId' | 'threadKey' | 'orcaChatId' | 'botName'>,
+  binding: Pick<SessionBindingView, 'key' | 'chatId' | 'threadKey'>,
   draft: string
 ): string {
   return [
     binding.key,
     binding.chatId,
     binding.threadKey ?? '',
-    binding.orcaChatId,
-    binding.botName ?? '',
-    draft
+    normalizeDirectSendText(draft)
   ].join('\u0000')
 }
 
@@ -1386,6 +1387,24 @@ export function resolveDirectSendRequest(
 ): DirectSendRequestState {
   if (previous && previous.requestId !== '' && previous.signature === signature) return previous
   return { requestId: generate(), signature }
+}
+
+export interface DirectSendStateFields {
+  sending: boolean
+  sent?: boolean
+  error?: string
+  partial?: boolean
+  requestId?: string
+  requestSignature?: string
+}
+
+/**
+ * Clears transient sent/error feedback after an edit while preserving the
+ * partial flag and request identity; whether sending stays blocked is decided
+ * by the normalized signature, not by clearing state.
+ */
+export function clearDirectSendFeedback<T extends DirectSendStateFields>(state: T): T {
+  return { ...state, sending: false, sent: undefined, error: undefined }
 }
 
 /** A partial multi-card failure blocks resending the unmodified draft. */

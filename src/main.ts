@@ -152,7 +152,7 @@ import type { GroupHistorySource } from './group-context'
 import { SessionSwitchGate, type SessionSwitchLease } from './session-gate'
 import { OwnMessageIds } from './own-message'
 import { installSystemCaTrust } from './system-ca'
-import { sanitizeHandoffText } from './text'
+import { normalizeDirectSendText } from './text'
 import { UpdateChecker, type UpdateCheckerOptions } from './update-checker'
 import type {
   ActionResult,
@@ -3538,7 +3538,7 @@ class FeishuBridgeRuntime {
     if (typeof text !== 'string') {
       return { ok: false, error: '消息内容不能为空。' }
     }
-    const cleaned = sanitizeHandoffText(text.replace(/\r\n?/g, '\n')).trim()
+    const cleaned = normalizeDirectSendText(text)
     if (!cleaned) {
       return { ok: false, error: '消息内容不能为空。' }
     }

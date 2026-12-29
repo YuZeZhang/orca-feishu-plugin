@@ -14211,7 +14211,7 @@ test('mapping.send caches a partial failure by clientRequestId and sends fresh w
     assert.equal(sends.length, 2)
     const retried = (await worker.request('mapping.send', {
       key,
-      text: longText,
+      text: `  ${longText}\r\n`,
       clientRequestId: 'partial-id'
     })) as ActionResult
     assert.deepEqual(retried, first)

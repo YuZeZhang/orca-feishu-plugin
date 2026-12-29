@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks'
 import type { JSX } from 'preact'
 import { MAX_DIRECT_SEND_LENGTH, type SessionBindingView, type SessionCandidateView } from '../protocol'
+import { normalizeDirectSendText } from '../text'
 import { describeError, request } from './api'
 import { Alert, EmptyState, Modal } from './components'
 import type { ConsoleProps } from './console-props'
@@ -13,6 +14,7 @@ import {
   type BindingScopeFilter
 } from './format'
 import {
+  clearDirectSendFeedback,
   directSendBlockedByPartial,
   directSendSignature,
   RequestGeneration,
@@ -327,7 +329,7 @@ export function SessionsTab(props: ConsoleProps): JSX.Element {
     if (!isConnected || props.busyAny) return
     const key = session.key
     const raw = sendDrafts[key] ?? ''
-    const text = raw.trim()
+    const text = normalizeDirectSendText(raw)
     if (!text) return
     const signature = directSendSignature(session, raw)
     const previousState = sendStates[key]
@@ -600,14 +602,17 @@ export function SessionsTab(props: ConsoleProps): JSX.Element {
                         onInput={(event) => {
                           const value = event.currentTarget.value
                           setSendDrafts((current) => ({ ...current, [session.key]: value }))
-                          if (
-                            value !== draftText &&
-                            (sendState?.sent || sendState?.error || sendState?.partial)
-                          ) {
-                            setSendStates((current) => ({
-                              ...current,
-                              [session.key]: { sending: false }
-                            }))
+                          if (value !== draftText && (sendState?.sent || sendState?.error)) {
+                            // Keep partial/requestId/requestSignature so the block
+                            // and dedupe id are judged by the normalized signature.
+                            setSendStates((current) => {
+                              const existing = current[session.key]
+                              if (!existing) return current
+                              return {
+                                ...current,
+                                [session.key]: clearDirectSendFeedback(existing)
+                              }
+                            })
                           }
                         }}
                         onKeyDown={(event) => {
