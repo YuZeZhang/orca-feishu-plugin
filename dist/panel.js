@@ -430,6 +430,9 @@
   function sanitizeHandoffText(value) {
     return value.replace(LONE_SURROGATE, "").replace(HANDOFF_CONTROLS, "").replace(HANDOFF_FORMAT, "").replace(LINE_SEPARATORS, "\n");
   }
+  function normalizeDirectSendText(value) {
+    return sanitizeHandoffText(value.replace(/\r\n?/g, "\n")).trim();
+  }
 
   // src/chunk.ts
   function truncateUtf16(text, maxLength) {
@@ -1421,14 +1424,15 @@ ${value}` : value;
       binding.key,
       binding.chatId,
       binding.threadKey ?? "",
-      binding.orcaChatId,
-      binding.botName ?? "",
-      draft
+      normalizeDirectSendText(draft)
     ].join("\0");
   }
   function resolveDirectSendRequest(previous, signature, generate) {
     if (previous && previous.requestId !== "" && previous.signature === signature) return previous;
     return { requestId: generate(), signature };
+  }
+  function clearDirectSendFeedback(state) {
+    return { ...state, sending: false, sent: void 0, error: void 0 };
   }
   function directSendBlockedByPartial(state, signature) {
     return state?.partial === true && state.requestSignature === signature;
@@ -6197,7 +6201,7 @@ ${value}` : value;
       if (!isConnected || props.busyAny) return;
       const key = session.key;
       const raw = sendDrafts[key] ?? "";
-      const text = raw.trim();
+      const text = normalizeDirectSendText(raw);
       if (!text) return;
       const signature = directSendSignature(session, raw);
       const previousState = sendStates[key];
@@ -6426,11 +6430,15 @@ ${value}` : value;
                   onInput: (event) => {
                     const value = event.currentTarget.value;
                     setSendDrafts((current) => ({ ...current, [session.key]: value }));
-                    if (value !== draftText && (sendState?.sent || sendState?.error || sendState?.partial)) {
-                      setSendStates((current) => ({
-                        ...current,
-                        [session.key]: { sending: false }
-                      }));
+                    if (value !== draftText && (sendState?.sent || sendState?.error)) {
+                      setSendStates((current) => {
+                        const existing = current[session.key];
+                        if (!existing) return current;
+                        return {
+                          ...current,
+                          [session.key]: clearDirectSendFeedback(existing)
+                        };
+                      });
                     }
                   },
                   onKeyDown: (event) => {

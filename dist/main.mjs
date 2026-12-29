@@ -138180,6 +138180,9 @@ var LINE_SEPARATORS = new RegExp(
 function sanitizeHandoffText(value) {
   return value.replace(LONE_SURROGATE, "").replace(HANDOFF_CONTROLS, "").replace(HANDOFF_FORMAT, "").replace(LINE_SEPARATORS, "\n");
 }
+function normalizeDirectSendText(value) {
+  return sanitizeHandoffText(value.replace(/\r\n?/g, "\n")).trim();
+}
 
 // src/refused.ts
 var REFUSED_WINDOW_MS = 6e4;
@@ -144081,7 +144084,7 @@ function shouldRetryWithoutThread(error) {
 function shouldRetryWithoutThreadOnFormatError(error) {
   if (errorCodeOf(error) !== "format_error") return false;
   const detail = errorDetailText(error);
-  if (!/reply_in_thread|replyInThread|\bthread\b|\btopic\b|话题/i.test(detail)) return false;
+  if (!/reply_in_thread|replyInThread|\bthread\b|\btopic\b|话题|线程/i.test(detail)) return false;
   return /support|unsupported|not\s+support|incompatible|invalid|reject|not\s+allowed|disallow|unrecognized|不允许|不支持|无效|失败/i.test(
     detail
   );
@@ -155530,13 +155533,20 @@ var FeishuBridgeRuntime = class {
       result
     });
   }
-  describePanelSendError(error) {
-    const code = error?.code;
+  describePanelSendError(error, rejectionCode) {
+    const rawCode = error?.code;
+    const code = typeof rawCode === "string" || typeof rawCode === "number" ? rawCode : rejectionCode;
     if (code === "permission_denied" || code === 403 || code === 99991672) {
       return "\u53D1\u9001\u6D88\u606F\u5931\u8D25\uFF1A\u5E94\u7528\u7F3A\u5C11\u53D1\u9001\u6D88\u606F\u6743\u9650\uFF0C\u8BF7\u68C0\u67E5\u5F00\u53D1\u8005\u540E\u53F0\u914D\u7F6E\u3002";
     }
     if (code === "rate_limited" || code === 429) {
       return "\u53D1\u9001\u6D88\u606F\u5931\u8D25\uFF1A\u8BF7\u6C42\u8FC7\u4E8E\u9891\u7E41\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002";
+    }
+    if (code === "format_error") {
+      return "\u53D1\u9001\u6D88\u606F\u5931\u8D25\uFF1A\u6D88\u606F\u672A\u53D1\u9001\uFF08\u539F\u56E0\uFF1Aformat_error\uFF09\uFF0C\u8BF7\u68C0\u67E5\u6D88\u606F\u683C\u5F0F\u540E\u91CD\u8BD5\u3002";
+    }
+    if (code === "target_revoked") {
+      return "\u53D1\u9001\u6D88\u606F\u5931\u8D25\uFF1A\u6D88\u606F\u672A\u53D1\u9001\uFF08\u539F\u56E0\uFF1Atarget_revoked\uFF09\uFF0C\u76EE\u6807\u6D88\u606F\u5DF2\u64A4\u56DE\u6216\u4E0D\u5B58\u5728\uFF0C\u8BF7\u5237\u65B0\u540E\u91CD\u8BD5\u3002";
     }
     if (code === "not_connected" || code === "send_timeout") {
       return "\u53D1\u9001\u6D88\u606F\u5931\u8D25\uFF1A\u7F51\u7EDC\u6216\u957F\u8FDE\u63A5\u6682\u65F6\u4E0D\u53EF\u7528\uFF0C\u6D88\u606F\u53EF\u80FD\u5DF2\u53D1\u9001\uFF0C\u8BF7\u5148\u6838\u5BF9\u76EE\u6807\u4F1A\u8BDD\u3002";
@@ -155559,7 +155569,7 @@ var FeishuBridgeRuntime = class {
     if (typeof text2 !== "string") {
       return { ok: false, error: "\u6D88\u606F\u5185\u5BB9\u4E0D\u80FD\u4E3A\u7A7A\u3002" };
     }
-    const cleaned = sanitizeHandoffText(text2.replace(/\r\n?/g, "\n")).trim();
+    const cleaned = normalizeDirectSendText(text2);
     if (!cleaned) {
       return { ok: false, error: "\u6D88\u606F\u5185\u5BB9\u4E0D\u80FD\u4E3A\u7A7A\u3002" };
     }
@@ -155592,6 +155602,7 @@ var FeishuBridgeRuntime = class {
     const sendPromise = Promise.resolve().then(async () => {
       let sent = 0;
       let failure;
+      let rejectionCode;
       let result;
       try {
         const disconnected = () => !this.isCurrentChannel(instance, channel) || instance.state !== "connected";
@@ -155605,6 +155616,9 @@ var FeishuBridgeRuntime = class {
                 return receipt;
               } catch (error) {
                 const code = error?.code;
+                if (code === "format_error" || code === "target_revoked") {
+                  rejectionCode = code;
+                }
                 if (code !== "format_error" && !(options?.replyInThread && shouldRetryWithoutThread(error))) {
                   failure = error ?? new Error("Send failed");
                 }
@@ -155642,7 +155656,7 @@ var FeishuBridgeRuntime = class {
         result = {
           ok: false,
           partial: sent > 0,
-          error: sent > 0 ? "\u4EC5\u90E8\u5206\u6D88\u606F\u5DF2\u53D1\u9001\uFF0C\u8BF7\u5148\u68C0\u67E5\u76EE\u6807\u4F1A\u8BDD\uFF0C\u518D\u8865\u53D1\u7F3A\u5931\u5185\u5BB9\u3002" : this.describePanelSendError(error)
+          error: sent > 0 ? "\u4EC5\u90E8\u5206\u6D88\u606F\u5DF2\u53D1\u9001\uFF0C\u8BF7\u5148\u68C0\u67E5\u76EE\u6807\u4F1A\u8BDD\uFF0C\u518D\u8865\u53D1\u7F3A\u5931\u5185\u5BB9\u3002" : this.describePanelSendError(error, rejectionCode)
         };
         return result;
       } finally {
