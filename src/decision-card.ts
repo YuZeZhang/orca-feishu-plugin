@@ -9,6 +9,7 @@
 // option labels come from Orca items that a bot wrote) and is rendered as
 // `plain_text` after `sanitizeCliText(redactSecrets(...))`, so Markdown, links
 // and credential-shaped strings cannot style or leak through the card.
+import { randomUUID } from 'node:crypto'
 import { sanitizeCliText } from './cli'
 import { decisionCardsKeyForProfile, DEFAULT_PROFILE_ID } from './config'
 import type { JsonStorage } from './mapping'
@@ -38,6 +39,8 @@ export interface PersistedDecisionCard {
 }
 
 export interface TrackedDecisionCard extends PersistedDecisionCard {
+  /** Re-render a sent card in memory. Its contents must never enter storage. */
+  render?: () => object
   /** In-memory only; never written to storage. */
   options?: OrcaItemAskOption[]
   /** In-memory only; never written to storage. */
@@ -232,6 +235,7 @@ export class DecisionCardRegistry {
       askEventId: sanitizePersistedId(record.askEventId, MAX_PERSISTED_ID_LENGTH),
       title: sanitizePersistedTitle(record.title),
       createdAt: record.createdAt,
+      ...(record.render ? { render: record.render } : {}),
       ...(record.options ? { options: record.options } : {}),
       ...(typeof record.profileId === 'string' && record.profileId !== ''
         ? { profileId: record.profileId }
@@ -405,6 +409,12 @@ function answerButton(
  * long context collapses into a panel. `askEventId` is filled by the caller.
  */
 export function buildDecisionCard(input: DecisionCardInput & { askEventId: string }): object {
+  return prepareDecisionCard(input)()
+}
+
+// Retain only the rendered elements. Each navigation refreshes the open
+// action's dedupe key without changing the identity of any answer button.
+export function prepareDecisionCard(input: DecisionCardInput & { askEventId: string }): () => object {
   const elements: object[] = [
     plainDiv(
       `编号：#${input.itemNumber}\nBot：${cardText(input.botName, 60) || '（未命名）'}\n标题：${
@@ -466,7 +476,10 @@ export function buildDecisionCard(input: DecisionCardInput & { askEventId: strin
     )
   }
 
-  elements.push(
+  const { itemNumber, askEventId, profileId } = input
+  const footer = notationMarkdown(options.length > 0 ? FOOTER_WITH_OPTIONS : FOOTER_TEXT_ONLY)
+  return () => makeCard2('orange', `🙋 Needs you · #${itemNumber}`, [
+    ...elements,
     {
       tag: 'button',
       type: 'default',
@@ -475,16 +488,15 @@ export function buildDecisionCard(input: DecisionCardInput & { askEventId: strin
         type: 'callback',
         value: {
           kind: 'orca_item_open',
-          itemNumber: input.itemNumber,
-          askEventId: input.askEventId,
-          profileId: input.profileId
+          nonce: randomUUID(),
+          itemNumber,
+          askEventId,
+          profileId
         }
       }]
     },
-    notationMarkdown(options.length > 0 ? FOOTER_WITH_OPTIONS : FOOTER_TEXT_ONLY)
-  )
-
-  return makeCard2('orange', `🙋 Needs you · #${input.itemNumber}`, elements)
+    footer
+  ])
 }
 
 export interface AnsweredDecisionCardInput {

@@ -1789,8 +1789,25 @@ test('opening a decision only uses the tracked local owner and does not consume 
     await click({ itemNumber: 43 })
     await click({ askEventId: 'evt-2' })
     assert.deepEqual(opened, [])
-    await click({ url: 'https://example.invalid/', botId: 'someone-else' })
-    assert.deepEqual(opened, ['orca://bot/owner-1?botItem=42'])
+    const refreshed = await click({ url: 'https://example.invalid/', botId: 'someone-else' })
+    const openValue = (card: unknown) => {
+      const { body } = card as { body: { elements: { behaviors?: { value: Record<string, unknown> }[] }[] } }
+      const value = body.elements.flatMap(el => el.behaviors ?? []).find(b => b.value.kind === 'orca_item_open')
+      assert.ok(value)
+      return value.value
+    }
+    const updatedCard = (response: unknown) => {
+      const { card } = response as { card: { type: string; data: object } }
+      assert.equal(card.type, 'raw')
+      return card.data
+    }
+    const initial = openValue(sent.input.card)
+    const next = openValue(updatedCard(refreshed))
+    // The channel deduplicates button values by their first 128 characters.
+    assert.notEqual(JSON.stringify(initial).slice(0, 128), JSON.stringify(next).slice(0, 128))
+    const again = await click(next)
+    assert.notEqual(openValue(updatedCard(again)).nonce, next.nonce)
+    assert.deepEqual(opened, Array(2).fill('orca://bot/owner-1?botItem=42'))
     assert.equal(cli.calls.handoffs.length, 0)
     await click({ kind: 'orca_item_answer', botName: 'TestBot', optionIndex: 0 })
     assert.equal(cli.calls.handoffs.length, 1)

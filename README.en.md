@@ -135,7 +135,7 @@ If `secrets.protection` is `unavailable`, saving secrets is refused; there is no
 
 Use an option, quote the card with a text reply, or send `/answer <number> <text>` in an authorized Feishu DM. Direct items keep the green reply receipt. Orca restricts external senders from addressing group seats. For group items, the bridge starts a new private chat with the owning bot and asks it to verify the pending question and relay the answer to its own seat. This costs an extra bot run. The blue **已转交** receipt confirms dispatch to that bot. Check the original group item for the outcome. Feishu group chats cannot answer decisions.
 
-On a pending card, **在 Orca 中打开** opens the item on the computer running the bridge and leaves the question unanswered. It requires `card.action.trigger`, an explicitly allowed DM operator and a card still tracked by this app. Existing cards do not gain the button retroactively.
+On a pending card, **在 Orca 中打开** opens the item on the computer running the bridge and leaves the question unanswered. It requires `card.action.trigger`, an explicitly allowed DM operator and a card still tracked by this app. Existing cards do not gain the button retroactively. The bridge keeps the rendered card only in memory to refresh the open button. After a restart, the Feishu SDK may suppress repeat opens on older cards.
 
 ### A4 — `/stop` and `/usage`
 

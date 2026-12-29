@@ -38,7 +38,7 @@ import {
 import { createOrcaCli, sanitizeCliText, type BotInfo, type OrcaCli } from './cli'
 import { itemLink, openItemLink } from './item-routing'
 import {
-  buildDecisionCard,
+  prepareDecisionCard,
   DecisionCardRegistry,
   type TrackedDecisionCard
 } from './decision-card'
@@ -1532,7 +1532,7 @@ class FeishuBridgeRuntime {
         }
         const sentAt = this.nowMs()
         const botName = detail.item.owner?.name || bot
-        const card = buildDecisionCard({
+        const render = prepareDecisionCard({
           profileId: config.id,
           itemNumber: detail.item.number,
           botName,
@@ -1545,7 +1545,9 @@ class FeishuBridgeRuntime {
           multiSelect: ask.multiSelect,
           askEventId: ask.askEventId
         })
+        const card = render()
         const record: Omit<TrackedDecisionCard, 'createdAt'> = {
+          render,
           itemNumber: detail.item.number,
           botId: detail.item.owner?.botId,
           botName,
@@ -1752,7 +1754,7 @@ class FeishuBridgeRuntime {
       if (instance.itemAnswers.hasAnswerAttempt(detail.item.number, ask.askEventId)) continue
       const snapshot = itemSnapshotKey(detail.item)
       const botName = detail.item.owner?.name || bots[0]
-      const card = buildDecisionCard({
+      const render = prepareDecisionCard({
         profileId: config.id,
         itemNumber: detail.item.number,
         botName,
@@ -1765,7 +1767,9 @@ class FeishuBridgeRuntime {
         multiSelect: ask.multiSelect,
         askEventId: ask.askEventId
       })
+      const card = render()
       const record: Omit<TrackedDecisionCard, 'createdAt'> = {
+        render,
         itemNumber: detail.item.number,
         botId: detail.item.owner?.botId,
         botName,
@@ -2088,7 +2092,15 @@ class FeishuBridgeRuntime {
       if (link) {
         try {
           await (runtimeOverrides.openItemLink ?? openItemLink)(link)
-          return { toast: { type: 'success', content: '正在桥接电脑上打开 Orca。' } }
+          // The SDK drops repeated clicks on identical actions for 12 hours.
+          // Do not replace a receipt if an answer raced the desktop launch.
+          const refresh = this.isCurrentInstance(instance) &&
+            instance.decisionCards.get(messageId) === card &&
+            !instance.itemAnswers.hasAnswerAttempt(card.itemNumber, card.askEventId)
+          return {
+            toast: { type: 'success', content: '正在桥接电脑上打开 Orca。' },
+            ...(refresh && card.render ? { card: { type: 'raw' as const, data: card.render() } } : {})
+          }
         } catch {
           this.logEvent('warn', 'items', `无法打开 Orca 事项 #${card.itemNumber}`, config.id)
         }

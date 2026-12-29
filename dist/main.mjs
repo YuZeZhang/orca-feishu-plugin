@@ -140783,7 +140783,7 @@ async function fetchChatAvatars(items, options = {}) {
 }
 
 // src/bridge.ts
-import { randomUUID as randomUUID4 } from "node:crypto";
+import { randomUUID as randomUUID5 } from "node:crypto";
 
 // src/outbound-image.ts
 import { constants } from "node:fs";
@@ -145038,6 +145038,9 @@ function openRunPolicyMessage(run) {
   };
 }
 
+// src/decision-card.ts
+import { randomUUID as randomUUID4 } from "node:crypto";
+
 // src/progress.ts
 var STATUS = {
   working: { title: "Orca Bot \u5904\u7406\u4E2D\u2026", template: "blue", label: "\u5904\u7406\u4E2D" },
@@ -145588,6 +145591,7 @@ var DecisionCardRegistry = class {
       askEventId: sanitizePersistedId(record.askEventId, MAX_PERSISTED_ID_LENGTH),
       title: sanitizePersistedTitle(record.title),
       createdAt: record.createdAt,
+      ...record.render ? { render: record.render } : {},
       ...record.options ? { options: record.options } : {},
       ...typeof record.profileId === "string" && record.profileId !== "" ? { profileId: record.profileId } : {}
     };
@@ -145714,7 +145718,7 @@ function answerButton(input, askEventId, option, index) {
     ]
   };
 }
-function buildDecisionCard(input) {
+function prepareDecisionCard(input) {
   const elements = [
     plainDiv(
       `\u7F16\u53F7\uFF1A#${input.itemNumber}
@@ -145763,7 +145767,10 @@ Bot\uFF1A${cardText2(input.botName, 60) || "\uFF08\u672A\u547D\u540D\uFF09"}
       notationMarkdown(`\u8FD8\u6709 ${input.options.length - options.length} \u4E2A\u9009\u9879\uFF0C\u672A\u5728\u5361\u7247\u4E2D\u663E\u793A\u3002`)
     );
   }
-  elements.push(
+  const { itemNumber, askEventId, profileId } = input;
+  const footer = notationMarkdown(options.length > 0 ? FOOTER_WITH_OPTIONS : FOOTER_TEXT_ONLY);
+  return () => makeCard2("orange", `\u{1F64B} Needs you \xB7 #${itemNumber}`, [
+    ...elements,
     {
       tag: "button",
       type: "default",
@@ -145772,15 +145779,15 @@ Bot\uFF1A${cardText2(input.botName, 60) || "\uFF08\u672A\u547D\u540D\uFF09"}
         type: "callback",
         value: {
           kind: "orca_item_open",
-          itemNumber: input.itemNumber,
-          askEventId: input.askEventId,
-          profileId: input.profileId
+          nonce: randomUUID4(),
+          itemNumber,
+          askEventId,
+          profileId
         }
       }]
     },
-    notationMarkdown(options.length > 0 ? FOOTER_WITH_OPTIONS : FOOTER_TEXT_ONLY)
-  );
-  return makeCard2("orange", `\u{1F64B} Needs you \xB7 #${input.itemNumber}`, elements);
+    footer
+  ]);
 }
 function makeCard2(template, title, elements) {
   return {
@@ -148331,7 +148338,7 @@ ${reference.text}` : "";
 }
 function handoffRefFor(message) {
   const id = typeof message.messageId === "string" ? message.messageId.replace(/[\r\n[\]]+/g, "").trim().slice(0, 120) : "";
-  return id || randomUUID4();
+  return id || randomUUID5();
 }
 function detailContext(message) {
   const group = sanitizeLabel(message.chatName, "\u7FA4\u804A");
@@ -151491,7 +151498,7 @@ var DiscoveredGroupStore = class {
 };
 
 // src/self-check.ts
-import { randomUUID as randomUUID5 } from "node:crypto";
+import { randomUUID as randomUUID6 } from "node:crypto";
 var MAX_SELF_CHECK_PROBES = 20;
 var SELF_CHECK_TTL_MS = 10 * 60 * 1e3;
 var SELF_CHECK_PROMPT_TITLE = "Feishu Bridge \u5F80\u8FD4\u81EA\u68C0";
@@ -151550,7 +151557,7 @@ var SelfCheckManager = class {
   createProbeId;
   constructor(options = {}) {
     this.now = options.now ?? (() => Date.now());
-    this.createProbeId = options.createProbeId ?? (() => `sc_${randomUUID5()}`);
+    this.createProbeId = options.createProbeId ?? (() => `sc_${randomUUID6()}`);
   }
   /** Creates a pending probe (evicting the oldest when at capacity) and its prompt card. */
   begin(profileId) {
@@ -152149,7 +152156,7 @@ var PairingStore = class {
 };
 
 // src/qr.ts
-import { randomUUID as randomUUID6 } from "node:crypto";
+import { randomUUID as randomUUID7 } from "node:crypto";
 import { gzipSync } from "node:zlib";
 var QR_TIMEOUT_MS = 15e3;
 var DOMAINS = {
@@ -152278,7 +152285,7 @@ var QrAuthManager = class {
     this.log = options.log ?? (() => {
     });
     this.qrTimeoutMs = options.qrTimeoutMs && options.qrTimeoutMs > 0 ? options.qrTimeoutMs : QR_TIMEOUT_MS;
-    this.createSessionId = options.createSessionId ?? randomUUID6;
+    this.createSessionId = options.createSessionId ?? randomUUID7;
   }
   /**
    * Starts the flow and resolves once the QR code is ready (or the flow fails).
@@ -154037,7 +154044,7 @@ var FeishuBridgeRuntime = class {
         }
         const sentAt = this.nowMs();
         const botName = detail.item.owner?.name || bot;
-        const card = buildDecisionCard({
+        const render = prepareDecisionCard({
           profileId: config.id,
           itemNumber: detail.item.number,
           botName,
@@ -154050,7 +154057,9 @@ var FeishuBridgeRuntime = class {
           multiSelect: ask.multiSelect,
           askEventId: ask.askEventId
         });
+        const card = render();
         const record = {
+          render,
           itemNumber: detail.item.number,
           botId: detail.item.owner?.botId,
           botName,
@@ -154218,7 +154227,7 @@ var FeishuBridgeRuntime = class {
       if (instance.itemAnswers.hasAnswerAttempt(detail.item.number, ask.askEventId)) continue;
       const snapshot = itemSnapshotKey(detail.item);
       const botName = detail.item.owner?.name || bots[0];
-      const card = buildDecisionCard({
+      const render = prepareDecisionCard({
         profileId: config.id,
         itemNumber: detail.item.number,
         botName,
@@ -154231,7 +154240,9 @@ var FeishuBridgeRuntime = class {
         multiSelect: ask.multiSelect,
         askEventId: ask.askEventId
       });
+      const card = render();
       const record = {
+        render,
         itemNumber: detail.item.number,
         botId: detail.item.owner?.botId,
         botName,
@@ -154491,7 +154502,11 @@ var FeishuBridgeRuntime = class {
       if (link) {
         try {
           await (runtimeOverrides.openItemLink ?? openItemLink)(link);
-          return { toast: { type: "success", content: "\u6B63\u5728\u6865\u63A5\u7535\u8111\u4E0A\u6253\u5F00 Orca\u3002" } };
+          const refresh = this.isCurrentInstance(instance) && instance.decisionCards.get(messageId) === card && !instance.itemAnswers.hasAnswerAttempt(card.itemNumber, card.askEventId);
+          return {
+            toast: { type: "success", content: "\u6B63\u5728\u6865\u63A5\u7535\u8111\u4E0A\u6253\u5F00 Orca\u3002" },
+            ...refresh && card.render ? { card: { type: "raw", data: card.render() } } : {}
+          };
         } catch {
           this.logEvent("warn", "items", `\u65E0\u6CD5\u6253\u5F00 Orca \u4E8B\u9879 #${card.itemNumber}`, config.id);
         }

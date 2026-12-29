@@ -113,9 +113,11 @@ test('all pending cards offer a separate local open action with no URL or answer
     const card = buildDecisionCard(input(patch))
     const opens = bodyElements(card).filter((el) => el.text?.content === '在 Orca 中打开')
     assert.equal(opens.length, 1)
+    const nonce = opens[0]!.behaviors?.[0]?.value.nonce
+    assert.ok(typeof nonce === 'string' && nonce.length > 0)
     assert.deepEqual(opens[0]!.behaviors, [{
       type: 'callback',
-      value: { kind: 'orca_item_open', itemNumber: 7, askEventId: 'e9', profileId: 'default' }
+      value: { kind: 'orca_item_open', nonce, itemNumber: 7, askEventId: 'e9', profileId: 'default' }
     }])
     assert.doesNotMatch(JSON.stringify(opens), /orca:\/\/|optionIndex|Ship it/)
   }
