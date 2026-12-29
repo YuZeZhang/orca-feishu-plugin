@@ -63,6 +63,25 @@ function waitFor(predicate: () => boolean, timeoutMs = 2000): Promise<void> {
   })
 }
 
+interface OpenActionResponse {
+  toast?: { type: string; content: string }
+  card?: { type: string; data: object }
+}
+
+function openActionValue(card: unknown): Record<string, unknown> {
+  const { body } = card as { body: { elements: { behaviors?: { value: Record<string, unknown> }[] }[] } }
+  const value = body.elements
+    .flatMap((element) => element.behaviors ?? [])
+    .find((behavior) => behavior.value.kind === 'orca_item_open')
+  assert.ok(value)
+  return value.value
+}
+
+function rawOpenCard(response: OpenActionResponse | undefined): object {
+  assert.equal(response?.card?.type, 'raw')
+  return response!.card!.data
+}
+
 const EMPTY_PROFILE = {
   id: 'default',
   name: 'Feishu App',
@@ -1813,6 +1832,51 @@ test('opening a decision only uses the tracked local owner and does not consume 
     assert.equal(cli.calls.handoffs.length, 1)
     assert.match(cli.calls.handoffs[0]!.body, /--to bot:owner-1 --item 42 --type handoff/)
     assert.match(cli.calls.handoffs[0]!.body, /"answer":"Yes"/)
+  } finally {
+    main.resetRuntimeOverrides()
+    await worker.deactivate()
+  }
+})
+
+test('a failed open returns a fresh nonce so the same card can be opened again', async () => {
+  const channel = fakeChannel([])
+  const cli = fakeCli({
+    uid: 'u1', number: 42, owner: { name: 'TestBot', botId: 'owner-1' },
+    title: 'Question', status: 'needs_you', chat: { id: 'chat-1' },
+    question: null, version: 4, lastEventId: 'evt-1', updatedAt: 1
+  })
+  let attempts = 0
+  const { worker } = await connectedWorker({
+    channel, cli,
+    overrides: {
+      openItemLink: async () => {
+        attempts += 1
+        if (attempts === 1) throw new Error('launcher unavailable')
+      }
+    }
+  })
+  try {
+    await main.pollItemsOnceForTest()
+    const sent = channel.sent.find((record) => record.input.card)!
+    const initial = openActionValue(sent.input.card)
+    const value = { kind: 'orca_item_open', itemNumber: 42, askEventId: 'evt-1', profileId: 'default' }
+    const click = (next: Record<string, unknown>) =>
+      main.dispatchCardActionForTest('default', {
+        messageId: sent.messageId,
+        operator: { openId: 'ou_user' },
+        action: { value: next }
+      }) as Promise<OpenActionResponse | undefined>
+    const failed = await click({ ...value, nonce: initial.nonce })
+    assert.equal(failed?.toast?.type, 'error')
+    const next = openActionValue(rawOpenCard(failed))
+    assert.notEqual(next.nonce, initial.nonce)
+    assert.notEqual(JSON.stringify(initial).slice(0, 128), JSON.stringify(next).slice(0, 128))
+    assert.equal(attempts, 1)
+    const retried = await click(next)
+    assert.equal(retried?.toast?.type, 'success')
+    assert.notEqual(openActionValue(rawOpenCard(retried)).nonce, next.nonce)
+    assert.equal(attempts, 2)
+    assert.equal(cli.calls.handoffs.length, 0)
   } finally {
     main.resetRuntimeOverrides()
     await worker.deactivate()

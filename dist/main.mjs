@@ -154498,20 +154498,26 @@ var FeishuBridgeRuntime = class {
       if (!card || stopValue.profileId !== config.id || card.itemNumber !== stopValue.itemNumber || card.askEventId !== stopValue.askEventId || !matchesConfiguredBot(configuredBots(config), card.botName)) {
         return { toast: { type: "error", content: "\u5361\u7247\u5DF2\u5931\u6548\u6216\u4E0E\u5E94\u7528\u4E0D\u5339\u914D\u3002" } };
       }
+      const refresh = () => {
+        const current = this.isCurrentInstance(instance) && instance.decisionCards.get(messageId) === card && !instance.itemAnswers.hasAnswerAttempt(card.itemNumber, card.askEventId);
+        return current && card.render ? { card: { type: "raw", data: card.render() } } : {};
+      };
       const link = itemLink(card.botId, card.itemNumber);
       if (link) {
         try {
           await (runtimeOverrides.openItemLink ?? openItemLink)(link);
-          const refresh = this.isCurrentInstance(instance) && instance.decisionCards.get(messageId) === card && !instance.itemAnswers.hasAnswerAttempt(card.itemNumber, card.askEventId);
           return {
             toast: { type: "success", content: "\u6B63\u5728\u6865\u63A5\u7535\u8111\u4E0A\u6253\u5F00 Orca\u3002" },
-            ...refresh && card.render ? { card: { type: "raw", data: card.render() } } : {}
+            ...refresh()
           };
         } catch {
           this.logEvent("warn", "items", `\u65E0\u6CD5\u6253\u5F00 Orca \u4E8B\u9879 #${card.itemNumber}`, config.id);
         }
       }
-      return { toast: { type: "error", content: `\u8BF7\u5728 Orca \u2192 Bots \u2192 Items \u641C\u7D22 #${card.itemNumber}\u3002` } };
+      return {
+        toast: { type: "error", content: `\u8BF7\u5728 Orca \u2192 Bots \u2192 Items \u641C\u7D22 #${card.itemNumber}\u3002` },
+        ...refresh()
+      };
     }
     let answerByMessageId = null;
     let runAnswer = null;

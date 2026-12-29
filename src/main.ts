@@ -2088,24 +2088,31 @@ class FeishuBridgeRuntime {
           !matchesConfiguredBot(configuredBots(config), card.botName)) {
         return { toast: { type: 'error', content: '卡片已失效或与应用不匹配。' } }
       }
+      // The SDK drops repeated clicks on identical actions for 12 hours.
+      // Rotate the open action's nonce on every non-answer outcome (success or
+      // failure), but never replace a receipt if an answer raced it.
+      const refresh = () => {
+        const current = this.isCurrentInstance(instance) &&
+          instance.decisionCards.get(messageId) === card &&
+          !instance.itemAnswers.hasAnswerAttempt(card.itemNumber, card.askEventId)
+        return current && card.render ? { card: { type: 'raw' as const, data: card.render() } } : {}
+      }
       const link = itemLink(card.botId, card.itemNumber)
       if (link) {
         try {
           await (runtimeOverrides.openItemLink ?? openItemLink)(link)
-          // The SDK drops repeated clicks on identical actions for 12 hours.
-          // Do not replace a receipt if an answer raced the desktop launch.
-          const refresh = this.isCurrentInstance(instance) &&
-            instance.decisionCards.get(messageId) === card &&
-            !instance.itemAnswers.hasAnswerAttempt(card.itemNumber, card.askEventId)
           return {
             toast: { type: 'success', content: '正在桥接电脑上打开 Orca。' },
-            ...(refresh && card.render ? { card: { type: 'raw' as const, data: card.render() } } : {})
+            ...refresh()
           }
         } catch {
           this.logEvent('warn', 'items', `无法打开 Orca 事项 #${card.itemNumber}`, config.id)
         }
       }
-      return { toast: { type: 'error', content: `请在 Orca → Bots → Items 搜索 #${card.itemNumber}。` } }
+      return {
+        toast: { type: 'error', content: `请在 Orca → Bots → Items 搜索 #${card.itemNumber}。` },
+        ...refresh()
+      }
     }
     let answerByMessageId: string | null = null
     let runAnswer: ((defer: () => boolean) => Promise<ItemAnswerResult>) | null = null
