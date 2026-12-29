@@ -145452,6 +145452,10 @@ function sanitizePersistedTitle(value) {
 function sanitizePersistedId(value, maxLength) {
   return sanitizeCliText(value, maxLength);
 }
+var BOT_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
+function validBotId(value) {
+  return typeof value === "string" && BOT_ID_PATTERN.test(value) ? value : void 0;
+}
 function readPersistedDecisionCard(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const record = value;
@@ -145460,9 +145464,10 @@ function readPersistedDecisionCard(value) {
   }
   const askEventId = sanitizePersistedId(record.askEventId, MAX_PERSISTED_ID_LENGTH);
   if (!askEventId) return null;
+  const botId = validBotId(record.botId);
   return {
     itemNumber: record.itemNumber,
-    ...typeof record.botId === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(record.botId) ? { botId: record.botId } : {},
+    ...botId ? { botId } : {},
     botName: sanitizePersistedId(record.botName, MAX_PERSISTED_BOT_NAME_LENGTH),
     chatId: sanitizePersistedId(record.chatId, MAX_PERSISTED_ID_LENGTH),
     askEventId,
@@ -145471,9 +145476,10 @@ function readPersistedDecisionCard(value) {
   };
 }
 function persistedRecordOf(record) {
+  const botId = validBotId(record.botId);
   return {
     itemNumber: record.itemNumber,
-    ...record.botId ? { botId: record.botId } : {},
+    ...botId ? { botId } : {},
     botName: sanitizePersistedId(record.botName, MAX_PERSISTED_BOT_NAME_LENGTH),
     chatId: sanitizePersistedId(record.chatId, MAX_PERSISTED_ID_LENGTH),
     askEventId: sanitizePersistedId(record.askEventId, MAX_PERSISTED_ID_LENGTH),
@@ -145583,9 +145589,10 @@ var DecisionCardRegistry = class {
   }
   remember(messageId, record) {
     if (!messageId || this.retired || isReservedObjectKey(messageId)) return Promise.resolve();
+    const botId = validBotId(record.botId);
     const entry = {
       itemNumber: record.itemNumber,
-      ...record.botId ? { botId: record.botId } : {},
+      ...botId ? { botId } : {},
       botName: sanitizePersistedId(record.botName, MAX_PERSISTED_BOT_NAME_LENGTH),
       chatId: sanitizePersistedId(record.chatId, MAX_PERSISTED_ID_LENGTH),
       askEventId: sanitizePersistedId(record.askEventId, MAX_PERSISTED_ID_LENGTH),

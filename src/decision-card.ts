@@ -61,6 +61,13 @@ function sanitizePersistedId(value: string, maxLength: number): string {
   return sanitizeCliText(value, maxLength)
 }
 
+const BOT_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/
+
+/** A bot id is stored only when it matches the same rule used on read. */
+function validBotId(value: unknown): string | undefined {
+  return typeof value === 'string' && BOT_ID_PATTERN.test(value) ? value : undefined
+}
+
 function readPersistedDecisionCard(value: unknown): PersistedDecisionCard | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
   const record = value as Record<string, unknown>
@@ -80,11 +87,10 @@ function readPersistedDecisionCard(value: unknown): PersistedDecisionCard | null
   }
   const askEventId = sanitizePersistedId(record.askEventId, MAX_PERSISTED_ID_LENGTH)
   if (!askEventId) return null
+  const botId = validBotId(record.botId)
   return {
     itemNumber: record.itemNumber,
-    ...(typeof record.botId === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(record.botId)
-      ? { botId: record.botId }
-      : {}),
+    ...(botId ? { botId } : {}),
     botName: sanitizePersistedId(record.botName, MAX_PERSISTED_BOT_NAME_LENGTH),
     chatId: sanitizePersistedId(record.chatId, MAX_PERSISTED_ID_LENGTH),
     askEventId,
@@ -94,9 +100,10 @@ function readPersistedDecisionCard(value: unknown): PersistedDecisionCard | null
 }
 
 function persistedRecordOf(record: TrackedDecisionCard): PersistedDecisionCard {
+  const botId = validBotId(record.botId)
   return {
     itemNumber: record.itemNumber,
-    ...(record.botId ? { botId: record.botId } : {}),
+    ...(botId ? { botId } : {}),
     botName: sanitizePersistedId(record.botName, MAX_PERSISTED_BOT_NAME_LENGTH),
     chatId: sanitizePersistedId(record.chatId, MAX_PERSISTED_ID_LENGTH),
     askEventId: sanitizePersistedId(record.askEventId, MAX_PERSISTED_ID_LENGTH),
@@ -227,9 +234,10 @@ export class DecisionCardRegistry {
 
   remember(messageId: string, record: TrackedDecisionCard): Promise<void> {
     if (!messageId || this.retired || isReservedObjectKey(messageId)) return Promise.resolve()
+    const botId = validBotId(record.botId)
     const entry: TrackedDecisionCard = {
       itemNumber: record.itemNumber,
-      ...(record.botId ? { botId: record.botId } : {}),
+      ...(botId ? { botId } : {}),
       botName: sanitizePersistedId(record.botName, MAX_PERSISTED_BOT_NAME_LENGTH),
       chatId: sanitizePersistedId(record.chatId, MAX_PERSISTED_ID_LENGTH),
       askEventId: sanitizePersistedId(record.askEventId, MAX_PERSISTED_ID_LENGTH),
