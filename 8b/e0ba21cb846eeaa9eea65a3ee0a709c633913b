@@ -1,0 +1,27 @@
+README.en.md
+  s_4b808c35ba869a::t_cbc2cdb2f3b2f5 80
+README.md
+  s_4b808c35ba869a::t_7fbf4c026f1c5a 111
+src/main.ts
+  s_4b808c35ba869a::t_2b30c0f0272fb6 106-107,320,3491-3496,3501-3502,3521-3522,3545-3546,3571,3588-3590,3592-3613,3615-3624,3631,3639-3645,3650-3651
+src/panel/sessions-tab.tsx
+  s_4b808c35ba869a::t_3605ef77a0760e 4
+src/protocol.ts
+  s_4b808c35ba869a::t_204095089ca1ab 6-8
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.57-trip",
+  "base_commit_sha": "8be0ba21cb846eeaa9eea65a3ee0a709c633913b",
+  "prompts": {},
+  "sessions": {
+    "s_4b808c35ba869a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2bb5e-05f3-7e90-a447-aa6f1c34cfc1",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "yuzezhang <yuzezhang@trip.com>"
+    }
+  }
+}
