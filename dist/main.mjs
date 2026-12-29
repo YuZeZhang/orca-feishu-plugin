@@ -151244,6 +151244,9 @@ function describeChatListError(error, _secrets = []) {
   return "\u8BFB\u53D6\u7FA4\u5217\u8868\u5931\u8D25\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002";
 }
 
+// src/protocol.ts
+var MAX_DIRECT_SEND_LENGTH = 4e3;
+
 // src/discovered-groups.ts
 var MAX_DISCOVERED_GROUPS = 20;
 var DISCOVERED_GROUP_WINDOW_MS = REFUSED_WINDOW_MS;
@@ -152968,7 +152971,6 @@ var UpdateChecker = class {
 // src/main.ts
 var CHAT_DESCRIPTION_MAX_LENGTH = 80;
 var SESSION_PREVIEW_MAX_LENGTH = 160;
-var PANEL_SEND_MAX_LENGTH = 2e3;
 var PANEL_SEND_DEDUP_TTL_MS = 6e4;
 var PANEL_SEND_DEDUP_MAX_ENTRIES = 200;
 var PANEL_SEND_CLIENT_ID_MAX_LENGTH = 128;
@@ -155480,12 +155482,13 @@ var FeishuBridgeRuntime = class {
       }
     }
   }
-  rememberPanelSendDedup(instance, requestId, now) {
+  rememberPanelSendDedup(instance, requestId, now, result) {
     instance.panelSendDedup.delete(requestId);
     this.evictPanelSendDedupForInsert(instance, now);
     instance.panelSendDedup.set(requestId, {
       state: "done",
-      expiresAt: now + PANEL_SEND_DEDUP_TTL_MS
+      expiresAt: now + PANEL_SEND_DEDUP_TTL_MS,
+      result
     });
   }
   describePanelSendError(error) {
@@ -155502,10 +155505,8 @@ var FeishuBridgeRuntime = class {
     return "\u53D1\u9001\u6D88\u606F\u5931\u8D25\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002";
   }
   /**
-   * Sends one plain-text message from the panel directly to an existing, bound
-   * Feishu conversation of this app. Refuses unbound chat ids, disconnected
-   * apps, empty or >2000-char text; deduplicates by `clientRequestId` for 60 s
-   * (max 200 entries); never logs the message body.
+   * Uses the bound app's reply mode. Deduplicate the entire request, including
+   * partial delivery, without retaining message bodies or SDK errors.
    */
   async sendToMapping(profileId, key, text2, clientRequestId) {
     const instance = this.instanceFor(profileId);
@@ -155523,8 +155524,8 @@ var FeishuBridgeRuntime = class {
     if (!cleaned) {
       return { ok: false, error: "\u6D88\u606F\u5185\u5BB9\u4E0D\u80FD\u4E3A\u7A7A\u3002" };
     }
-    if (cleaned.length > PANEL_SEND_MAX_LENGTH) {
-      return { ok: false, error: `\u6D88\u606F\u5185\u5BB9\u4E0D\u80FD\u8D85\u8FC7 ${PANEL_SEND_MAX_LENGTH} \u4E2A\u5B57\u7B26\u3002` };
+    if (cleaned.length > MAX_DIRECT_SEND_LENGTH) {
+      return { ok: false, error: `\u6D88\u606F\u5185\u5BB9\u4E0D\u80FD\u8D85\u8FC7 ${MAX_DIRECT_SEND_LENGTH} \u4E2A\u5B57\u7B26\u3002` };
     }
     const resolved = await this.resolveMapping(profileId, key, false);
     if (!resolved.ok) return { ok: false, error: resolved.error };
@@ -155541,7 +155542,7 @@ var FeishuBridgeRuntime = class {
       const existing = instance.panelSendDedup.get(dedupeId);
       if (existing) {
         if (existing.state === "inflight") return existing.promise;
-        if (existing.expiresAt > now) return { ok: true };
+        if (existing.expiresAt > now) return existing.result;
         instance.panelSendDedup.delete(dedupeId);
       }
     }
@@ -155550,41 +155551,44 @@ var FeishuBridgeRuntime = class {
     const scope = threadKey ? "topic" : resolved.mapping.scope?.chatType === "p2p" ? "dm" : resolved.mapping.scope?.chatType === "group" ? "group" : "unknown";
     let promiseRef = null;
     const sendPromise = Promise.resolve().then(async () => {
-      let succeeded = false;
+      let sent = 0;
+      let failure;
+      let result;
       try {
-        if (!this.isCurrentChannel(instance, channel) || instance.state !== "connected") {
-          return { ok: false, error: "\u5E94\u7528\u5DF2\u65AD\u5F00\u6216\u5DF2\u5220\u9664\u3002" };
-        }
-        if (threadKey) {
-          try {
-            await channel.send(
-              chatId,
-              { text: cleaned },
-              { replyTo: threadKey, replyInThread: true }
-            );
-          } catch (error) {
-            if (!shouldRetryWithoutThread(error) || !this.isCurrentChannel(instance, channel) || instance.state !== "connected") {
-              throw error;
+        const disconnected = () => !this.isCurrentChannel(instance, channel) || instance.state !== "connected";
+        if (disconnected()) return { ok: false, error: "\u5E94\u7528\u5DF2\u65AD\u5F00\u6216\u5DF2\u5220\u9664\u3002" };
+        const delivery = new Delivery(
+          {
+            send: async (target, input, options) => {
+              try {
+                const receipt = await channel.send(target, input, options);
+                sent += 1;
+                return receipt;
+              } catch (error) {
+                const code = error?.code;
+                if (code !== "format_error" && !(options?.replyInThread && shouldRetryWithoutThread(error))) {
+                  failure = error ?? new Error("Send failed");
+                }
+                throw error;
+              }
             }
-            this.logEvent(
-              "warn",
-              "mapping",
-              `\u9762\u677F\u76F4\u53D1\u8BDD\u9898\u6D88\u606F\u5931\u8D25\uFF0C\u964D\u7EA7\u4E3A\u666E\u901A\u56DE\u590D\uFF08\u8303\u56F4\uFF1A${scope}\uFF0C\u957F\u5EA6\uFF1A${cleaned.length}\uFF09`,
-              instance.profile.id
-            );
-            await channel.send(chatId, { text: cleaned }, { replyTo: threadKey });
-          }
-        } else {
-          await channel.send(chatId, { text: cleaned });
-        }
-        succeeded = true;
+          },
+          { isStopped: () => disconnected() || failure !== void 0 }
+        );
+        const delivered = await delivery.sendReply(chatId, cleaned, {
+          mode: instance.profile.replyCardMode,
+          replyTo: threadKey || void 0,
+          replyInThread: Boolean(threadKey)
+        });
+        if (!delivered) throw failure ?? new Error("Delivery incomplete");
+        result = { ok: true };
         this.logEvent(
           "info",
           "mapping",
           `\u9762\u677F\u76F4\u53D1\u6D88\u606F\u6210\u529F\uFF08\u8303\u56F4\uFF1A${scope}\uFF0C\u957F\u5EA6\uFF1A${cleaned.length}\uFF09`,
           instance.profile.id
         );
-        return { ok: true };
+        return result;
       } catch (error) {
         this.logEvent(
           "error",
@@ -155592,13 +155596,17 @@ var FeishuBridgeRuntime = class {
           `\u9762\u677F\u76F4\u53D1\u6D88\u606F\u5931\u8D25\uFF08\u8303\u56F4\uFF1A${scope}\uFF0C\u957F\u5EA6\uFF1A${cleaned.length}\uFF09`,
           instance.profile.id
         );
-        return { ok: false, error: this.describePanelSendError(error) };
+        result = {
+          ok: false,
+          error: sent > 0 ? "\u4EC5\u90E8\u5206\u6D88\u606F\u5DF2\u53D1\u9001\uFF0C\u8BF7\u5148\u68C0\u67E5\u76EE\u6807\u4F1A\u8BDD\uFF0C\u518D\u8865\u53D1\u7F3A\u5931\u5185\u5BB9\u3002" : this.describePanelSendError(error)
+        };
+        return result;
       } finally {
         if (dedupeId && promiseRef) {
           const entry = instance.panelSendDedup.get(dedupeId);
           if (entry?.state === "inflight" && entry.promise === promiseRef) {
-            if (succeeded && this.isCurrentInstance(instance)) {
-              this.rememberPanelSendDedup(instance, dedupeId, nowFn());
+            if (sent > 0 && result && this.isCurrentInstance(instance)) {
+              this.rememberPanelSendDedup(instance, dedupeId, nowFn(), result);
             } else {
               instance.panelSendDedup.delete(dedupeId);
             }

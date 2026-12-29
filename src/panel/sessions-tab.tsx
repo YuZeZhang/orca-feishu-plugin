@@ -1,7 +1,7 @@
 /** @jsxImportSource preact */
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks'
 import type { JSX } from 'preact'
-import type { SessionBindingView, SessionCandidateView } from '../protocol'
+import { MAX_DIRECT_SEND_LENGTH, type SessionBindingView, type SessionCandidateView } from '../protocol'
 import { describeError, request } from './api'
 import { Alert, EmptyState, Modal } from './components'
 import type { ConsoleProps } from './console-props'
@@ -50,8 +50,6 @@ function filterLabel(filter: BindingScopeFilter, count: number, tr: ConsoleProps
   if (filter === 'group') return tr('filterGroupCount', { count })
   return tr('filterTopicCount', { count })
 }
-
-const MAX_DIRECT_SEND_LENGTH = 2000
 
 interface SendState {
   sending: boolean

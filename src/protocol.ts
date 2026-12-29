@@ -3,6 +3,9 @@
 import type { ReplyCardMode } from './reply-card'
 import type { AsyncReplyTitleMode, GroupContextMode } from './config'
 
+/** Bound the composer and worker to one standard fallback chunk. */
+export const MAX_DIRECT_SEND_LENGTH = 4_000
+
 export interface BotView {
   id: string
   name: string

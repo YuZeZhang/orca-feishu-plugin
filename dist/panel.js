@@ -404,6 +404,9 @@
     return "function" == typeof t4 ? t4(n2) : t4;
   }
 
+  // src/protocol.ts
+  var MAX_DIRECT_SEND_LENGTH = 4e3;
+
   // src/text.ts
   var LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
   var ZWNJ = String.fromCharCode(8204);
@@ -5932,7 +5935,6 @@ ${value}` : value;
     if (filter === "group") return tr("filterGroupCount", { count });
     return tr("filterTopicCount", { count });
   }
-  var MAX_DIRECT_SEND_LENGTH = 2e3;
   function newClientRequestId() {
     try {
       if (typeof globalThis.crypto?.randomUUID === "function") {

@@ -11145,6 +11145,88 @@ test('mappings.list redacts/truncates lastAsked & lastSaid and backfills missing
   }
 })
 
+test('mapping.send renders a long report as ordered topic cards and never replays partial sends', async () => {
+  const key = 'oc_report\u0000thread:om_root'
+  const channel = fakeChannel([])
+  const sends: Array<{ input: unknown; options: unknown }> = []
+  let failSecond = false
+  Object.assign(channel.channel, {
+    async send(chatId: string, input: unknown, options: unknown) {
+      assert.equal(chatId, 'oc_report')
+      sends.push({ input, options })
+      if (failSecond && sends.length === 2) throw new Error('timeout')
+      return { messageId: 'om_sent_' + sends.length }
+    }
+  })
+  const { worker } = await connectedMappingWorker({
+    storage: { mappings: { [key]: {
+      orcaChatId: 'chat-topic',
+      updatedAt: 200,
+      scope: { chatType: 'group', botName: 'TestBot', threadKey: 'om_root' }
+    } } },
+    channel,
+    cli: mappingCli([]).cli,
+    config: { groupsEnabled: true, replyCardMode: 'smart' }
+  })
+  try {
+    const text = Array.from({ length: 5 }, (_, i) =>
+      `## Section ${i}\n\n| Check | Result |\n|---|---|\n| case-${i} | ${'pass '.repeat(85)}|`
+    ).join('\n\n')
+    assert.ok(text.length > 2000)
+    const send = (clientRequestId: string) =>
+      worker.request('mapping.send', { key, text, clientRequestId }) as Promise<ActionResult>
+    assert.equal((await send('complete')).ok, true)
+    assert.equal((await send('complete')).ok, true)
+    assert.equal(sends.length, 2)
+    for (const call of sends) {
+      assert.deepEqual(call.options, { replyTo: 'om_root', replyInThread: true })
+      assert.equal((call.input as { card: { schema: string } }).card.schema, '2.0')
+    }
+    const cards = JSON.stringify(sends.map((call) => call.input))
+    assert.match(cards, /collapsible_panel/)
+    for (let i = 0; i < 5; i++) assert.equal(cards.split('case-' + i).length, 2)
+
+    sends.length = 0
+    failSecond = true
+    const partial = await send('partial')
+    assert.equal(partial.ok, false)
+    assert.match(partial.error ?? '', /部分/)
+    assert.deepEqual(await send('partial'), partial)
+    assert.equal(sends.length, 2)
+  } finally {
+    main.resetRuntimeOverrides()
+    await worker.deactivate()
+  }
+})
+
+test('mapping.send honors classic mode and falls back only on explicit format rejection', async () => {
+  for (const mode of ['classic', 'expanded'] as const) {
+    const channel = fakeChannel([])
+    const attempts: string[] = []
+    const { worker } = await connectedMappingWorker({
+      storage: { mappings: { oc_report: {
+        orcaChatId: 'chat-dm', updatedAt: 100, scope: { chatType: 'p2p', botName: 'TestBot' }
+      } } },
+      channel, cli: mappingCli([]).cli, config: { replyCardMode: mode }
+    })
+    try {
+      Object.assign(channel.channel, {
+        async send(_chat: string, input: object) {
+          attempts.push(...Object.keys(input))
+          if (!('text' in input)) throw Object.assign(new Error('unsupported'), { code: 'format_error' })
+          return { messageId: 'om_plain' }
+        }
+      })
+      const result = await worker.request('mapping.send', { key: 'oc_report', text: '**hello**' }) as ActionResult
+      assert.equal(result.ok, true)
+      assert.deepEqual(attempts, mode === 'classic' ? ['markdown', 'text'] : ['card', 'markdown', 'text'])
+    } finally {
+      main.resetRuntimeOverrides()
+      await worker.deactivate()
+    }
+  }
+})
+
 test('mapping.send validates ownership/connection/text, deduplicates clientRequestId, supports topic fallback and never logs message body', async () => {
   const storage = {
     mappings: {
@@ -11234,7 +11316,7 @@ test('mapping.send validates ownership/connection/text, deduplicates clientReque
       assert.equal(denied.ok, false, `expected rejected key: ${badKey}`)
     }
 
-    // 3. Empty/control-only and >2000 UTF-16 text are rejected.
+    // 3. Empty/control-only and >4000 UTF-16 text are rejected.
     const emptyRes = (await worker.request('mapping.send', {
       key: 'oc_dm_send',
       text: ' \u0000\u202e\uD800 '
@@ -11242,7 +11324,7 @@ test('mapping.send validates ownership/connection/text, deduplicates clientReque
     assert.equal(emptyRes.ok, false)
     const tooLongRes = (await worker.request('mapping.send', {
       key: 'oc_dm_send',
-      text: 'a'.repeat(2001)
+      text: 'a'.repeat(4001)
     })) as { ok: boolean }
     assert.equal(tooLongRes.ok, false)
     assert.equal(sentCalls.length, 0)
@@ -11257,7 +11339,8 @@ test('mapping.send validates ownership/connection/text, deduplicates clientReque
     assert.equal(dmOk.ok, true)
     assert.equal(sentCalls.length, 1)
     assert.equal(sentCalls[0]!.chatId, 'oc_dm_send')
-    assert.deepEqual(sentCalls[0]!.input, { text: `${secretBody}\nLine2` })
+    const dm = sentCalls[0]!.input as { card: { body: { elements: unknown[] } } }
+    assert.deepEqual(dm.card.body.elements, [{ tag: 'markdown', content: `${secretBody}\nLine2` }])
     assert.equal(sentCalls[0]!.options, undefined)
 
     // 5. Idempotency within 60 s window; expires after 60 s.
