@@ -1266,6 +1266,116 @@ test('a failed turn ends the watch early and reports a sanitized summary', async
   assert.equal(registry.size, 0)
 })
 
+test('a failed turn with a missing host state ends the watch early with onTerminal and no push', async () => {
+  for (const state of [undefined, null]) {
+    const delivered: string[] = []
+    const terminals: Array<[string, string, string]> = []
+    const registry = new AsyncWatchRegistry({
+      readReply: async () => ({
+        state: state as unknown as string | null,
+        entries: [
+          handoffEntry(),
+          { kind: 'error', text: 'command failed\n\x1b[31mboom\x1b[0m' }
+        ]
+      }),
+      getConfig: () => DEFAULT_CONFIG,
+      now: () => 1_000,
+      log: () => {},
+      onReply: async (_watch, text) => {
+        delivered.push(text)
+      },
+      onTerminal: async (watch, outcome, summary) => {
+        terminals.push([watch.key, outcome, summary])
+      },
+      autoStart: false
+    })
+    const key = `k-failed-${String(state)}`
+    registry.register(watchRegistration(key))
+    await registry.pollOnce()
+    assert.deepEqual(delivered, [], String(state))
+    assert.equal(terminals.length, 1, String(state))
+    assert.equal(terminals[0]![0], key)
+    assert.equal(terminals[0]![1], 'failed')
+    assert.match(terminals[0]![2], /boom/)
+    assert.equal(terminals[0]![2].includes('\u001b'), false)
+    assert.equal(registry.size, 0)
+  }
+})
+
+test('repeated polls stay pending for unfinished or unknown states until the turn settles', async () => {
+  for (const state of ['working', 'running', 'blocked', 'waiting', undefined]) {
+    const delivered: string[] = []
+    let current = state as unknown as string | null
+    const entries = [
+      handoffEntry(),
+      { kind: 'message', role: 'assistant', text: 'still reviewing' }
+    ]
+    const registry = new AsyncWatchRegistry({
+      readReply: async () => ({ state: current, entries }),
+      getConfig: () => DEFAULT_CONFIG,
+      now: () => 1_000,
+      log: () => {},
+      onReply: async (_watch, text) => {
+        delivered.push(text)
+      },
+      autoStart: false
+    })
+    registry.register(watchRegistration(`k-wait-${String(state)}`))
+    for (let poll = 0; poll < 3; poll++) {
+      await registry.pollOnce()
+      assert.deepEqual(delivered, [], String(state))
+      assert.equal(registry.size, 1, String(state))
+    }
+    // Same entries, only the state changes to done: now the reply is pushed.
+    current = 'done'
+    await registry.pollOnce()
+    assert.deepEqual(delivered, ['still reviewing'], String(state))
+    assert.equal(registry.size, 0, String(state))
+  }
+})
+
+test('an unknown state without an error entry waits for the TTL and only reports onExpired', async () => {
+  let now = 1_000
+  const delivered: string[] = []
+  const terminals: string[] = []
+  const expired: string[] = []
+  const entries = [
+    handoffEntry(),
+    { kind: 'message', role: 'assistant', text: 'progress only' }
+  ]
+  const registry = new AsyncWatchRegistry({
+    readReply: async () => ({ state: undefined as unknown as string | null, entries }),
+    getConfig: () => DEFAULT_CONFIG,
+    now: () => now,
+    log: () => {},
+    onReply: async (_watch, text) => {
+      delivered.push(text)
+    },
+    onTerminal: async (_watch, outcome) => {
+      terminals.push(outcome)
+    },
+    onExpired: (watch) => {
+      expired.push(watch.key)
+    },
+    ttlMs: 60_000,
+    autoStart: false
+  })
+  registry.register(watchRegistration('k-unknown-ttl'))
+  now = 30_000
+  await registry.pollOnce()
+  await registry.pollOnce()
+  assert.deepEqual(delivered, [])
+  assert.deepEqual(terminals, [])
+  assert.deepEqual(expired, [])
+  assert.equal(registry.size, 1)
+  now = 61_000
+  await registry.pollOnce()
+  assert.deepEqual(delivered, [])
+  assert.deepEqual(terminals, [])
+  assert.deepEqual(expired, ['k-unknown-ttl'])
+  assert.equal(registry.size, 0)
+})
+
 test('resolveTerminalOutcome orders completed over failed over chat_closed over expired', () => {
   const entries: TranscriptEntry[] = [
     handoffEntry(),

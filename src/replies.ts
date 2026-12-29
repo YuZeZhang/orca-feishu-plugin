@@ -314,12 +314,14 @@ export type TurnOutcome = 'completed' | 'failed' | 'pending'
 /**
  * Classifies one polled turn anchored to this handoff (ref or full body).
  *
- * - `completed`: a settled turn has an assistant reply after our handoff.
- * - `failed`: the state settled, no assistant reply
- *   followed our handoff, and the turn reports an error (`kind: 'error'`
- *   entry after the handoff or state `error`/`failed`).
- * - `pending`: everything else (still working, or settled without reply or
- *   error yet).
+ * - `completed`: a terminal turn (`done`, `idle` or `completed`) has an
+ *   assistant reply after our handoff. A reply also wins over an error reported
+ *   by the same turn (reply-before-error precedence).
+ * - `failed`: state `error`/`failed`, or a missing/unknown state with a
+ *   `kind: 'error'` entry after our handoff (Orca 1.4.326 omits `state` on
+ *   failed or interrupted turns), when no assistant reply takes precedence.
+ * - `pending`: everything else, including the unfinished states `working`,
+ *   `running`, `blocked` and `waiting`, and unknown states without an error.
  */
 export function extractTurnOutcome(
   entries: readonly TranscriptEntry[] | null | undefined,
@@ -329,14 +331,25 @@ export function extractTurnOutcome(
   if (!Array.isArray(entries)) return 'pending'
   const start = handoffIndexForRefOrBody(entries, refOrBody)
   if (start < 0) return 'pending'
-  // Orca may repeat a progress message for minutes while tools run. A
-  // missing state is unknown. Keep legacy terminal states and the existing
-  // reply-before-error precedence for hosts that report failures separately.
-  if (state !== 'done' && state !== 'idle' && state !== 'completed' &&
-      state !== 'failed' && state !== 'error') return 'pending'
   const reply = latestAssistantAfter(entries, start)
-  if (typeof reply === 'string' && reply.trim()) return 'completed'
-  if (state === 'error' || state === 'failed') return 'failed'
+  const hasReply = typeof reply === 'string' && reply.trim().length > 0
+  const finished = state === 'done' || state === 'idle' || state === 'completed'
+  const failed = state === 'error' || state === 'failed'
+  // A real assistant reply wins over an error reported by the same turn, but
+  // only once the host reports a terminal or failed state: progress text on an
+  // unfinished or unknown-state turn stays pending.
+  if (hasReply && (finished || failed)) return 'completed'
+  if (failed) return 'failed'
+  if (
+    state === 'working' ||
+    state === 'running' ||
+    state === 'blocked' ||
+    state === 'waiting'
+  ) {
+    return 'pending'
+  }
+  // Missing or unknown state: Orca 1.4.326 omits `state` on failed or
+  // interrupted turns and appends a `kind: 'error'` entry after the handoff.
   for (let index = entries.length - 1; index > start; index -= 1) {
     if (entries[index]?.kind === 'error') return 'failed'
   }

@@ -420,6 +420,51 @@ test('extractTurnOutcome distinguishes completed, failed and pending anchored to
   assert.equal(extractTurnOutcome([handoff], 'error', 'r-other'), 'pending')
 })
 
+test('extractTurnOutcome treats a missing host state with an error entry as failed', () => {
+  const handoff = { kind: 'message', role: 'user', text: `${HANDOFF_STATIC_PREFIX}[Feishu DM] a: hi\n[ref: r1]` }
+  const failed = [handoff, { kind: 'error', text: 'boom' }]
+  // Orca 1.4.326 omits `state` on failed or interrupted turns.
+  assert.equal(extractTurnOutcome(failed, undefined, 'r1'), 'failed')
+  assert.equal(extractTurnOutcome(failed, null, 'r1'), 'failed')
+  // Any non-finished state still recognizes the error entry after the handoff.
+  assert.equal(extractTurnOutcome(failed, 'paused', 'r1'), 'failed')
+  // Unfinished states stay pending even with an error entry.
+  for (const state of ['working', 'running', 'blocked', 'waiting']) {
+    assert.equal(extractTurnOutcome(failed, state, 'r1'), 'pending', state)
+  }
+  // An error before the handoff never counts.
+  assert.equal(
+    extractTurnOutcome([{ kind: 'error', text: 'old' }, handoff], undefined, 'r1'),
+    'pending'
+  )
+  // Reply-before-error precedence is kept for terminal and failed states.
+  assert.equal(
+    extractTurnOutcome(
+      [handoff, { kind: 'message', role: 'assistant', text: 'answer' }, { kind: 'error', text: 'late' }],
+      'done',
+      'r1'
+    ),
+    'completed'
+  )
+  assert.equal(
+    extractTurnOutcome(
+      [handoff, { kind: 'message', role: 'assistant', text: 'answer' }],
+      'error',
+      'r1'
+    ),
+    'completed'
+  )
+  // Unknown state with assistant text and no error entry stays pending.
+  assert.equal(
+    extractTurnOutcome(
+      [handoff, { kind: 'message', role: 'assistant', text: 'progress' }],
+      undefined,
+      'r1'
+    ),
+    'pending'
+  )
+})
+
 test('extractTurnFailureSummary returns only a sanitized error after this handoff', () => {
   const handoff = { kind: 'message', role: 'user', text: `${HANDOFF_STATIC_PREFIX}[Feishu DM] a: hi\n[ref: r1]` }
   const entries = [

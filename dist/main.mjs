@@ -143961,10 +143961,15 @@ function extractTurnOutcome(entries, state, refOrBody) {
   if (!Array.isArray(entries)) return "pending";
   const start = handoffIndexForRefOrBody(entries, refOrBody);
   if (start < 0) return "pending";
-  if (state !== "done" && state !== "idle" && state !== "completed" && state !== "failed" && state !== "error") return "pending";
   const reply = latestAssistantAfter(entries, start);
-  if (typeof reply === "string" && reply.trim()) return "completed";
-  if (state === "error" || state === "failed") return "failed";
+  const hasReply = typeof reply === "string" && reply.trim().length > 0;
+  const finished = state === "done" || state === "idle" || state === "completed";
+  const failed = state === "error" || state === "failed";
+  if (hasReply && (finished || failed)) return "completed";
+  if (failed) return "failed";
+  if (state === "working" || state === "running" || state === "blocked" || state === "waiting") {
+    return "pending";
+  }
   for (let index = entries.length - 1; index > start; index -= 1) {
     if (entries[index]?.kind === "error") return "failed";
   }
