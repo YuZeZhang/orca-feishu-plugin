@@ -3512,9 +3512,9 @@ class FeishuBridgeRuntime {
       return '发送消息失败：请求过于频繁，请稍后重试。'
     }
     if (code === 'not_connected' || code === 'send_timeout') {
-      return '发送消息失败：网络或长连接暂时不可用，请稍后重试。'
+      return '发送消息失败：网络或长连接暂时不可用，消息可能已发送，请先核对目标会话。'
     }
-    return '发送消息失败，请稍后重试。'
+    return '发送消息失败：消息可能已发送，请先核对目标会话。'
   }
 
   /**

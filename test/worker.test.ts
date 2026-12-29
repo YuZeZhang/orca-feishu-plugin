@@ -14229,3 +14229,46 @@ test('mapping.send caches a partial failure by clientRequestId and sends fresh w
     await worker.deactivate()
   }
 })
+
+test('mapping.send tells the user to verify the chat after uncertain timeout or unknown failures', async () => {
+  for (const error of [
+    Object.assign(new Error('socket timeout'), { code: 'send_timeout' }),
+    new Error('mystery failure')
+  ]) {
+    const channel = fakeChannel([])
+    let calls = 0
+    Object.assign(channel.channel, {
+      async send() {
+        calls += 1
+        throw error
+      }
+    })
+    const { worker } = await connectedMappingWorker({
+      storage: {
+        mappings: {
+          oc_uncertain: {
+            orcaChatId: 'chat-dm',
+            updatedAt: 100,
+            scope: { chatType: 'p2p', botName: 'TestBot' }
+          }
+        }
+      },
+      channel,
+      cli: mappingCli([]).cli,
+      config: { replyCardMode: 'classic' }
+    })
+    try {
+      const result = (await worker.request('mapping.send', {
+        key: 'oc_uncertain',
+        text: 'hello'
+      })) as ActionResult
+      assert.equal(result.ok, false)
+      assert.match(result.error ?? '', /可能已发送，请先核对目标会话/)
+      assert.equal((result.error ?? '').includes('请稍后重试'), false)
+      assert.equal(calls, 1)
+    } finally {
+      main.resetRuntimeOverrides()
+      await worker.deactivate()
+    }
+  }
+})
