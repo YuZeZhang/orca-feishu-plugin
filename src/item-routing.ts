@@ -16,17 +16,51 @@ export function itemLink(botId: string | undefined, number: number): string | nu
 /** Default outer hard timeout for one desktop launch attempt. */
 export const OPEN_ITEM_TIMEOUT_MS = 1800
 
+/** Minimal child-process surface used by `openItemLink` (also injectable in tests). */
+export interface OpenItemProcess {
+  once(event: 'error', listener: (error: Error) => void): unknown
+  once(event: 'exit', listener: (code: number | null, signal: NodeJS.Signals | null) => void): unknown
+  kill?(): unknown
+  unref?(): unknown
+}
+
+export interface OpenItemSpawnOptions {
+  detached: boolean
+  stdio: 'ignore'
+  windowsHide: boolean
+  shell: false
+}
+
+export type OpenItemSpawn = (
+  command: string,
+  args: readonly string[],
+  options: OpenItemSpawnOptions
+) => OpenItemProcess
+
+export interface OpenItemOptions {
+  /** Test seam: replaces the real `child_process.spawn` call. */
+  spawn?: OpenItemSpawn
+  /** Test seam: overrides `process.platform` for command selection. */
+  platform?: NodeJS.Platform
+}
+
 /**
  * Only called from a verified DM click on the computer running the bridge.
  * Launches the desktop opener detached with ignored stdio and unrefs it so a
  * child (or grandchild) holding stdio can never stall the card callback. The
- * caller may pass a shorter timeout aligned with the remaining callback budget;
- * a timeout is reported as a failed open.
+ * caller may pass a shorter timeout aligned with the remaining callback budget
+ * (capped at `OPEN_ITEM_TIMEOUT_MS`); the launch succeeds only when the opener
+ * exits with code 0 within that budget. Non-zero or signal exits, spawn errors
+ * and timeouts are all reported as a failed open.
  */
-export function openItemLink(link: string, timeoutMs = OPEN_ITEM_TIMEOUT_MS): Promise<void> {
+export function openItemLink(
+  link: string,
+  timeoutMs = OPEN_ITEM_TIMEOUT_MS,
+  options: OpenItemOptions = {}
+): Promise<void> {
   let command: string
   let args: string[]
-  switch (process.platform) {
+  switch (options.platform ?? process.platform) {
     case 'darwin':
       command = '/usr/bin/open'
       args = [link]
@@ -45,6 +79,11 @@ export function openItemLink(link: string, timeoutMs = OPEN_ITEM_TIMEOUT_MS): Pr
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
     return Promise.reject(new Error('Opening Orca timed out'))
   }
+  const budgetMs = Math.min(timeoutMs, OPEN_ITEM_TIMEOUT_MS)
+  const launch: OpenItemSpawn =
+    options.spawn ??
+    ((cmd, spawnArgs, spawnOptions) =>
+      spawn(cmd, spawnArgs, spawnOptions) as unknown as OpenItemProcess)
   return new Promise<void>((resolve, reject) => {
     let settled = false
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -55,9 +94,9 @@ export function openItemLink(link: string, timeoutMs = OPEN_ITEM_TIMEOUT_MS): Pr
       if (error === undefined) resolve()
       else reject(error instanceof Error ? error : new Error(String(error)))
     }
-    let child: ReturnType<typeof spawn>
+    let child: OpenItemProcess
     try {
-      child = spawn(command, args, {
+      child = launch(command, args, {
         detached: true,
         stdio: 'ignore',
         windowsHide: true,
@@ -67,19 +106,29 @@ export function openItemLink(link: string, timeoutMs = OPEN_ITEM_TIMEOUT_MS): Pr
       finish(error)
       return
     }
+    child.unref?.()
     timer = setTimeout(() => {
+      // Settle as a failure before kill so a synchronous exit event cannot win.
+      finish(new Error('Opening Orca timed out'))
       try {
-        child.kill()
-        child.unref()
+        child.kill?.()
       } catch {
         // The launcher may already be gone; the timeout is still a failure.
       }
-      finish(new Error('Opening Orca timed out'))
-    }, timeoutMs)
+    }, budgetMs)
     child.once('error', (error) => finish(error))
-    child.once('spawn', () => {
-      child.unref()
-      finish()
+    child.once('exit', (code, signal) => {
+      if (code === 0 && !signal) {
+        finish()
+        return
+      }
+      finish(
+        new Error(
+          signal
+            ? `Opening Orca ended by signal ${signal}`
+            : `Opening Orca exited with code ${code}`
+        )
+      )
     })
   })
 }

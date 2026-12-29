@@ -145867,10 +145867,10 @@ function itemLink(botId, number) {
   return id && id !== "access-request" ? `orca://bot/${id}?botItem=${number}` : null;
 }
 var OPEN_ITEM_TIMEOUT_MS = 1800;
-function openItemLink(link, timeoutMs = OPEN_ITEM_TIMEOUT_MS) {
+function openItemLink(link, timeoutMs = OPEN_ITEM_TIMEOUT_MS, options = {}) {
   let command;
   let args;
-  switch (process.platform) {
+  switch (options.platform ?? process.platform) {
     case "darwin":
       command = "/usr/bin/open";
       args = [link];
@@ -145889,6 +145889,8 @@ function openItemLink(link, timeoutMs = OPEN_ITEM_TIMEOUT_MS) {
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
     return Promise.reject(new Error("Opening Orca timed out"));
   }
+  const budgetMs = Math.min(timeoutMs, OPEN_ITEM_TIMEOUT_MS);
+  const launch = options.spawn ?? ((cmd, spawnArgs, spawnOptions) => spawn(cmd, spawnArgs, spawnOptions));
   return new Promise((resolve2, reject) => {
     let settled = false;
     let timer;
@@ -145901,7 +145903,7 @@ function openItemLink(link, timeoutMs = OPEN_ITEM_TIMEOUT_MS) {
     };
     let child;
     try {
-      child = spawn(command, args, {
+      child = launch(command, args, {
         detached: true,
         stdio: "ignore",
         windowsHide: true,
@@ -145911,18 +145913,25 @@ function openItemLink(link, timeoutMs = OPEN_ITEM_TIMEOUT_MS) {
       finish(error);
       return;
     }
+    child.unref?.();
     timer = setTimeout(() => {
+      finish(new Error("Opening Orca timed out"));
       try {
-        child.kill();
-        child.unref();
+        child.kill?.();
       } catch {
       }
-      finish(new Error("Opening Orca timed out"));
-    }, timeoutMs);
+    }, budgetMs);
     child.once("error", (error) => finish(error));
-    child.once("spawn", () => {
-      child.unref();
-      finish();
+    child.once("exit", (code, signal) => {
+      if (code === 0 && !signal) {
+        finish();
+        return;
+      }
+      finish(
+        new Error(
+          signal ? `Opening Orca ended by signal ${signal}` : `Opening Orca exited with code ${code}`
+        )
+      );
     });
   });
 }
@@ -154578,7 +154587,10 @@ var FeishuBridgeRuntime = class {
       };
       const link = itemLink(card.botId, card.itemNumber);
       if (link) {
-        const remainingMs = Math.max(0, this.cardActionBudgetMs() - (Date.now() - startedAt));
+        const remainingMs = Math.min(
+          OPEN_ITEM_TIMEOUT_MS,
+          Math.max(0, this.cardActionBudgetMs() - (Date.now() - startedAt))
+        );
         const opened = await this.openItemWithinBudget(link, remainingMs);
         if (opened) {
           return {

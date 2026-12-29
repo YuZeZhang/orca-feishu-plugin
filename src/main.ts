@@ -36,7 +36,7 @@ import {
   type IncomingMessage
 } from './bridge'
 import { createOrcaCli, sanitizeCliText, type BotInfo, type OrcaCli } from './cli'
-import { itemLink, openItemLink } from './item-routing'
+import { itemLink, openItemLink, OPEN_ITEM_TIMEOUT_MS } from './item-routing'
 import {
   prepareDecisionCard,
   DecisionCardRegistry,
@@ -2125,7 +2125,10 @@ class FeishuBridgeRuntime {
       }
       const link = itemLink(card.botId, card.itemNumber)
       if (link) {
-        const remainingMs = Math.max(0, this.cardActionBudgetMs() - (Date.now() - startedAt))
+        const remainingMs = Math.min(
+          OPEN_ITEM_TIMEOUT_MS,
+          Math.max(0, this.cardActionBudgetMs() - (Date.now() - startedAt))
+        )
         const opened = await this.openItemWithinBudget(link, remainingMs)
         if (opened) {
           return {
