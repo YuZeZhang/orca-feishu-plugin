@@ -1907,4 +1907,10 @@ test('a partial delivery keeps blocking after rebind, whitespace edits and edit-
   assert.equal(editedState.partial, true)
   assert.equal(editedState.requestId, 'req-1')
   assert.equal(editedState.requestSignature, signature)
+  // A non-partial state and a missing state never block sending.
+  assert.equal(
+    directSendBlockedByPartial({ partial: false, requestSignature: signature }, signature),
+    false
+  )
+  assert.equal(directSendBlockedByPartial(undefined, signature), false)
 })

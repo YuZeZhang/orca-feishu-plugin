@@ -330,9 +330,23 @@ export function SessionsTab(props: ConsoleProps): JSX.Element {
     const key = session.key
     const raw = sendDrafts[key] ?? ''
     const text = normalizeDirectSendText(raw)
-    if (!text) return
     const signature = directSendSignature(session, raw)
     const previousState = sendStates[key]
+    if (!text) {
+      setSendStates((current) => {
+        const existing = current[key]
+        return {
+          ...current,
+          [key]: {
+            ...(existing ?? { sending: false }),
+            sending: false,
+            sent: undefined,
+            error: tr('bindingSendEmpty')
+          }
+        }
+      })
+      return
+    }
     if (directSendBlockedByPartial(previousState, signature)) return
     if (text.length > MAX_DIRECT_SEND_LENGTH) {
       setSendStates((current) => ({
@@ -468,6 +482,7 @@ export function SessionsTab(props: ConsoleProps): JSX.Element {
               const previewOpen = expandedPreviews.has(session.key)
               const composerOpen = openComposers.has(session.key)
               const draftText = sendDrafts[session.key] ?? ''
+              const normalizedDraft = normalizeDirectSendText(draftText)
               const sendState = sendStates[session.key]
               const sending = sendState?.sending === true
               const sendBlocked = directSendBlockedByPartial(
@@ -624,7 +639,7 @@ export function SessionsTab(props: ConsoleProps): JSX.Element {
                       />
                       <div class="binding-composer-foot">
                         <span class="setting-hint mono">
-                          {draftText.length}/{MAX_DIRECT_SEND_LENGTH} · {tr('bindingSendShortcut')}
+                          {normalizedDraft.length}/{MAX_DIRECT_SEND_LENGTH} · {tr('bindingSendShortcut')}
                         </span>
                         <div class="actions">
                           <button
@@ -643,7 +658,7 @@ export function SessionsTab(props: ConsoleProps): JSX.Element {
                               sending ||
                               props.busyAny ||
                               sendBlocked ||
-                              draftText.trim() === ''
+                              normalizedDraft === ''
                             }
                             onClick={() => void sendDirectMessage(session)}
                           >

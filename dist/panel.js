@@ -2291,6 +2291,7 @@ ${value}` : value;
       bindingSendSuccess: "\u6D88\u606F\u5DF2\u53D1\u9001\u3002",
       bindingSendFailed: "\u53D1\u9001\u5931\u8D25\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002",
       bindingSendTooLong: "\u6D88\u606F\u5185\u5BB9\u4E0D\u80FD\u8D85\u8FC7 {max} \u4E2A\u5B57\u7B26\u3002",
+      bindingSendEmpty: "\u6D88\u606F\u5185\u5BB9\u4E0D\u80FD\u4E3A\u7A7A\u3002",
       bindingSendPartialHint: "\u4EC5\u90E8\u5206\u6D88\u606F\u5DF2\u53D1\u9001\u3002\u8BF7\u5148\u6838\u5BF9\u76EE\u6807\u4F1A\u8BDD\uFF0C\u4FEE\u6539\u5185\u5BB9\u540E\u518D\u53D1\u9001\u3002",
       bindingSendShortcut: "Ctrl/Cmd+Enter \u53D1\u9001",
       rebindTitle: "\u6539\u7ED1\u5230\u5DF2\u6709 Orca \u4F1A\u8BDD",
@@ -2942,6 +2943,7 @@ ${value}` : value;
       bindingSendSuccess: "Message sent.",
       bindingSendFailed: "Could not send message; try again.",
       bindingSendTooLong: "Message cannot exceed {max} characters.",
+      bindingSendEmpty: "Message cannot be empty.",
       bindingSendPartialHint: "Only part of the message was sent. Check the target chat first, then edit the message before sending again.",
       bindingSendShortcut: "Ctrl/Cmd+Enter to send",
       rebindTitle: "Rebind to an Existing Orca Chat",
@@ -6202,9 +6204,23 @@ ${value}` : value;
       const key = session.key;
       const raw = sendDrafts[key] ?? "";
       const text = normalizeDirectSendText(raw);
-      if (!text) return;
       const signature = directSendSignature(session, raw);
       const previousState = sendStates[key];
+      if (!text) {
+        setSendStates((current) => {
+          const existing = current[key];
+          return {
+            ...current,
+            [key]: {
+              ...existing ?? { sending: false },
+              sending: false,
+              sent: void 0,
+              error: tr("bindingSendEmpty")
+            }
+          };
+        });
+        return;
+      }
       if (directSendBlockedByPartial(previousState, signature)) return;
       if (text.length > MAX_DIRECT_SEND_LENGTH) {
         setSendStates((current) => ({
@@ -6322,6 +6338,7 @@ ${value}` : value;
           const previewOpen = expandedPreviews.has(session.key);
           const composerOpen = openComposers.has(session.key);
           const draftText = sendDrafts[session.key] ?? "";
+          const normalizedDraft = normalizeDirectSendText(draftText);
           const sendState = sendStates[session.key];
           const sending = sendState?.sending === true;
           const sendBlocked = directSendBlockedByPartial(
@@ -6451,7 +6468,7 @@ ${value}` : value;
               ),
               /* @__PURE__ */ u3("div", { class: "binding-composer-foot", children: [
                 /* @__PURE__ */ u3("span", { class: "setting-hint mono", children: [
-                  draftText.length,
+                  normalizedDraft.length,
                   "/",
                   MAX_DIRECT_SEND_LENGTH,
                   " \xB7 ",
@@ -6473,7 +6490,7 @@ ${value}` : value;
                     {
                       type: "button",
                       class: "btn btn-primary btn-sm",
-                      disabled: !isConnected || sending || props.busyAny || sendBlocked || draftText.trim() === "",
+                      disabled: !isConnected || sending || props.busyAny || sendBlocked || normalizedDraft === "",
                       onClick: () => void sendDirectMessage(session),
                       children: sending ? tr("bindingSending") : tr("bindingSendSubmit")
                     }
