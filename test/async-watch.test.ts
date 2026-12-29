@@ -297,7 +297,8 @@ function setupBridge(
       memoryStorage({
         mappings: {
           oc_dm_1: { orcaChatId: 'chat-1', updatedAt: 1 },
-          oc_group: { orcaChatId: 'chat-group', updatedAt: 1 }
+          oc_group: { orcaChatId: 'chat-group', updatedAt: 1 },
+          'oc_group\u0000thread:m1': { orcaChatId: 'chat-group', updatedAt: 1 }
         }
       })
     ),
@@ -490,27 +491,51 @@ test('an expired watch never pushes; stop() clears every timer and watch', async
   }
 })
 
-test('two stable polls push even when the state never settles', async () => {
-  const ctx = setupBridge()
+test('a timed-out group turn ignores repeated progress and sends only the final reply in its thread', async () => {
+  const deliveries: Array<Parameters<ChannelPort['send']>> = []
+  const ctx = setupBridge({
+    config: { groupThreadMode: true, groupReplyMode: 'in-place' },
+    channelOverrides: {
+      async send(...args) {
+        deliveries.push(args)
+        return { messageId: 'out-1' }
+      }
+    }
+  })
   try {
-    await ctx.bridge.handleMessage(dm('m1'))
+    await ctx.bridge.handleMessage({
+      ...dm('m1'), chatType: 'group', chatId: 'oc_group', mentionedBot: true
+    })
     await settle(ctx.bridge)
-
+    assert.equal(deliveries.length, 1, 'only the timeout notice')
     const entries = [
       ...OLD,
-      handoffEntry(),
-      { kind: 'message', role: 'assistant', text: 'answer while working' }
+      handoffEntry('user-1', 'hello', 'm1', `${HANDOFF_STATIC_PREFIX}[Feishu group] 群聊 / user-1: hello\n[ref: m1]`),
+      { kind: 'message', role: 'assistant', text: 'still reviewing' }
     ]
     ctx.setReply({ entries, state: 'working' })
+    for (let poll = 0; poll < 3; poll++) {
+      ctx.advance(ASYNC_POLL_INTERVAL_MS)
+      await ctx.bridge.asyncWatcher.pollOnce()
+      assert.equal(deliveries.length, 1, 'progress must not consume the delivery')
+      assert.equal(ctx.bridge.asyncWatcher.size, 1)
+    }
+
+    ctx.advance(15 * 60_000)
+    ctx.setReply({
+      state: 'done',
+      entries: [...entries, { kind: 'message', role: 'assistant', text: 'final report' }]
+    })
     await ctx.bridge.asyncWatcher.pollOnce()
-    assert.equal(
-      ctx.sent.some((record) => 'markdown' in record.input && record.input.markdown.includes('answer while working')),
-      false
-    )
     await ctx.bridge.asyncWatcher.pollOnce()
-    const push = ctx.sent.find((record) => 'markdown' in record.input)
-    assert.ok(push && 'markdown' in push.input)
-    assert.match(push.input.markdown, /answer while working/)
+    assert.equal(ctx.bridge.asyncWatcher.size, 0)
+    assert.equal(deliveries.length, 2)
+    const [target, input, options] = deliveries[1]!
+    assert.equal(target, 'oc_group')
+    assert.deepEqual(options, { replyTo: 'm1', replyInThread: true })
+    assert.ok('markdown' in input)
+    assert.match(input.markdown, /final report$/)
+    assert.doesNotMatch(input.markdown, /still reviewing/)
   } finally {
     ctx.bridge.stop()
   }
@@ -1099,8 +1124,9 @@ test('a recovered ref-only watch detects a changed transcript hash and delivers'
     { kind: 'message', role: 'assistant', text: 'recovered reply' }
   ]
   const delivered: Array<[string, string]> = []
+  let state = 'running'
   const registry = new AsyncWatchRegistry({
-    readReply: async () => ({ state: 'done', entries }),
+    readReply: async () => ({ state, entries }),
     getConfig: () => DEFAULT_CONFIG,
     now: () => 1_000,
     log: () => {},
@@ -1117,6 +1143,12 @@ test('a recovered ref-only watch detects a changed transcript hash and delivers'
     baselineCount: baselineEntries.length,
     baselineEntryHash: hashTranscriptAnchor(transcriptSnapshot(baselineEntries))
   })
+  await registry.pollOnce()
+  await registry.pollOnce()
+  assert.deepEqual(delivered, [])
+  assert.equal(registry.size, 1)
+  // Finalization can be a state-only change with identical text.
+  state = 'done'
   await registry.pollOnce()
   assert.deepEqual(delivered, [['k-ref', 'recovered reply']])
 
@@ -1232,6 +1264,196 @@ test('a failed turn ends the watch early and reports a sanitized summary', async
   assert.match(terminals[0]![2], /boom/)
   assert.equal(terminals[0]![2].includes('\u001b'), false)
   assert.equal(registry.size, 0)
+})
+
+test('a failed turn with a missing host state ends the watch early with onTerminal and no push', async () => {
+  for (const state of [undefined, null]) {
+    const delivered: string[] = []
+    const terminals: Array<[string, string, string]> = []
+    const registry = new AsyncWatchRegistry({
+      readReply: async () => ({
+        state: state as unknown as string | null,
+        entries: [
+          handoffEntry(),
+          { kind: 'error', text: 'command failed\n\x1b[31mboom\x1b[0m' }
+        ]
+      }),
+      getConfig: () => DEFAULT_CONFIG,
+      now: () => 1_000,
+      log: () => {},
+      onReply: async (_watch, text) => {
+        delivered.push(text)
+      },
+      onTerminal: async (watch, outcome, summary) => {
+        terminals.push([watch.key, outcome, summary])
+      },
+      autoStart: false
+    })
+    const key = `k-failed-${String(state)}`
+    registry.register(watchRegistration(key))
+    await registry.pollOnce()
+    assert.deepEqual(delivered, [], String(state))
+    assert.equal(terminals.length, 1, String(state))
+    assert.equal(terminals[0]![0], key)
+    assert.equal(terminals[0]![1], 'failed')
+    assert.match(terminals[0]![2], /boom/)
+    assert.equal(terminals[0]![2].includes('\u001b'), false)
+    assert.equal(registry.size, 0)
+  }
+})
+
+test('repeated polls stay pending for unfinished or unknown states until the turn settles', async () => {
+  for (const state of ['working', 'running', 'blocked', 'waiting', undefined]) {
+    const delivered: string[] = []
+    let current = state as unknown as string | null
+    const entries = [
+      handoffEntry(),
+      { kind: 'message', role: 'assistant', text: 'still reviewing' }
+    ]
+    const registry = new AsyncWatchRegistry({
+      readReply: async () => ({ state: current, entries }),
+      getConfig: () => DEFAULT_CONFIG,
+      now: () => 1_000,
+      log: () => {},
+      onReply: async (_watch, text) => {
+        delivered.push(text)
+      },
+      autoStart: false
+    })
+    registry.register(watchRegistration(`k-wait-${String(state)}`))
+    for (let poll = 0; poll < 3; poll++) {
+      await registry.pollOnce()
+      assert.deepEqual(delivered, [], String(state))
+      assert.equal(registry.size, 1, String(state))
+    }
+    // Same entries, only the state changes to done: now the reply is pushed.
+    current = 'done'
+    await registry.pollOnce()
+    assert.deepEqual(delivered, ['still reviewing'], String(state))
+    assert.equal(registry.size, 0, String(state))
+  }
+})
+
+test('an unknown state without an error entry waits for the TTL and only reports onExpired', async () => {
+  let now = 1_000
+  const delivered: string[] = []
+  const terminals: string[] = []
+  const expired: string[] = []
+  const entries = [
+    handoffEntry(),
+    { kind: 'message', role: 'assistant', text: 'progress only' }
+  ]
+  const registry = new AsyncWatchRegistry({
+    readReply: async () => ({ state: undefined as unknown as string | null, entries }),
+    getConfig: () => DEFAULT_CONFIG,
+    now: () => now,
+    log: () => {},
+    onReply: async (_watch, text) => {
+      delivered.push(text)
+    },
+    onTerminal: async (_watch, outcome) => {
+      terminals.push(outcome)
+    },
+    onExpired: (watch) => {
+      expired.push(watch.key)
+    },
+    ttlMs: 60_000,
+    autoStart: false
+  })
+  registry.register(watchRegistration('k-unknown-ttl'))
+  now = 30_000
+  await registry.pollOnce()
+  await registry.pollOnce()
+  assert.deepEqual(delivered, [])
+  assert.deepEqual(terminals, [])
+  assert.deepEqual(expired, [])
+  assert.equal(registry.size, 1)
+  now = 61_000
+  await registry.pollOnce()
+  assert.deepEqual(delivered, [])
+  assert.deepEqual(terminals, [])
+  assert.deepEqual(expired, ['k-unknown-ttl'])
+  assert.equal(registry.size, 0)
+})
+
+test('a missing-state turn with assistant text and an error entry ends failed without pushing', async () => {
+  for (const state of [undefined, null]) {
+    const delivered: string[] = []
+    const terminals: Array<[string, string, string]> = []
+    const registry = new AsyncWatchRegistry({
+      readReply: async () => ({
+        state: state as unknown as string | null,
+        entries: [
+          handoffEntry(),
+          { kind: 'message', role: 'assistant', text: 'partial answer' },
+          { kind: 'error', text: 'runner failed' }
+        ]
+      }),
+      getConfig: () => DEFAULT_CONFIG,
+      now: () => 1_000,
+      log: () => {},
+      onReply: async (_watch, text) => {
+        delivered.push(text)
+      },
+      onTerminal: async (watch, outcome, summary) => {
+        terminals.push([watch.key, outcome, summary])
+      },
+      autoStart: false
+    })
+    const key = `k-missing-with-text-${String(state)}`
+    registry.register(watchRegistration(key))
+    await registry.pollOnce()
+    assert.deepEqual(delivered, [], String(state))
+    assert.deepEqual(terminals, [[key, 'failed', 'runner failed']], String(state))
+    assert.equal(registry.size, 0)
+  }
+})
+
+test('an unknown state with no error entry ends as chat_closed when the Orca chat is closed', async () => {
+  const entrySets: TranscriptEntry[][] = [
+    [handoffEntry()],
+    [handoffEntry(), { kind: 'message', role: 'assistant', text: 'progress text' }]
+  ]
+  for (const state of [undefined, null]) {
+    for (const entries of entrySets) {
+      const delivered: string[] = []
+      const terminals: Array<[string, string, string]> = []
+      const registry = new AsyncWatchRegistry({
+        readReply: async () => ({ state: state as unknown as string | null, entries }),
+        isChatClosed: async () => true,
+        getConfig: () => DEFAULT_CONFIG,
+        now: () => 1_000,
+        log: () => {},
+        onReply: async (_watch, text) => {
+          delivered.push(text)
+        },
+        onTerminal: async (watch, outcome, summary) => {
+          terminals.push([watch.key, outcome, summary])
+        },
+        autoStart: false
+      })
+      const key = `k-closed-unknown-${String(state)}-${entries.length}`
+      registry.register(watchRegistration(key))
+      await registry.pollOnce()
+      assert.deepEqual(delivered, [], key)
+      assert.deepEqual(terminals, [[key, 'chat_closed', '']], key)
+      assert.equal(registry.size, 0, key)
+    }
+  }
+})
+
+test('resolveTerminalOutcome accepts completed and idle turn states with a reply', () => {
+  const entries: TranscriptEntry[] = [
+    handoffEntry(),
+    { kind: 'message', role: 'assistant', text: 'done' }
+  ]
+  for (const state of ['done', 'idle', 'completed']) {
+    assert.equal(
+      resolveTerminalOutcome({ entries, state, anchor: 'm1', chatClosed: true, expired: true }),
+      'completed',
+      state
+    )
+  }
 })
 
 test('resolveTerminalOutcome orders completed over failed over chat_closed over expired', () => {

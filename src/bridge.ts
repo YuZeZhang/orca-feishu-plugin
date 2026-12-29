@@ -3838,12 +3838,7 @@ export class Bridge {
             (reply.state === 'error' || reply.state === 'failed' ? reply.state : '')
           return { kind: 'failed', outcome: 'failed', summary, basic, detail }
         }
-        if (
-          outcome === 'completed' &&
-          reply.state !== 'working' &&
-          reply.state !== 'running' &&
-          transcriptChanged(baseline, reply.entries)
-        ) {
+        if (outcome === 'completed' && transcriptChanged(baseline, reply.entries)) {
           const text = ref
             ? handoffReplyTextByRef(reply.entries, ref)
             : handoffReplyText(reply.entries, body)
