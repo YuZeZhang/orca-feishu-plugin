@@ -2008,6 +2008,31 @@ class FeishuBridgeRuntime {
       : CARD_ACTION_IMMEDIATE_BUDGET_MS
   }
 
+  /**
+   * Launches the desktop opener within the remaining callback budget. A slow
+   * or stuck child is a failed open, never a blocked card-event queue.
+   */
+  private async openItemWithinBudget(link: string, budgetMs: number): Promise<boolean> {
+    if (budgetMs <= 0) return false
+    const opener = runtimeOverrides.openItemLink ?? openItemLink
+    const attempt = Promise.resolve()
+      .then(() => opener(link, budgetMs))
+      .then(
+        () => true,
+        () => false
+      )
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const timeout = new Promise<boolean>((resolve) => {
+      timer = setTimeout(() => resolve(false), budgetMs)
+      ;(timer as { unref?: () => void }).unref?.()
+    })
+    try {
+      return await Promise.race([attempt, timeout])
+    } finally {
+      if (timer !== undefined) clearTimeout(timer)
+    }
+  }
+
   private async onCardAction(
     instance: AppInstance,
     event: CardActionEvent
@@ -2015,6 +2040,7 @@ class FeishuBridgeRuntime {
     // A delete commit retires the object synchronously. Card events already
     // queued by the SDK must not be answered with the old profile.
     if (!this.isCurrentInstance(instance)) return
+    const startedAt = Date.now()
     const config = instance.profile
     const rawActionValue = event?.action?.value
     if (
@@ -2089,8 +2115,8 @@ class FeishuBridgeRuntime {
         return { toast: { type: 'error', content: '卡片已失效或与应用不匹配。' } }
       }
       // The SDK drops repeated clicks on identical actions for 12 hours.
-      // Rotate the open action's nonce on every non-answer outcome (success or
-      // failure), but never replace a receipt if an answer raced it.
+      // Rotate the open action's nonce on every non-answer outcome (success,
+      // failure or timeout), but never replace a receipt if an answer raced it.
       const refresh = () => {
         const current = this.isCurrentInstance(instance) &&
           instance.decisionCards.get(messageId) === card &&
@@ -2099,15 +2125,15 @@ class FeishuBridgeRuntime {
       }
       const link = itemLink(card.botId, card.itemNumber)
       if (link) {
-        try {
-          await (runtimeOverrides.openItemLink ?? openItemLink)(link)
+        const remainingMs = Math.max(0, this.cardActionBudgetMs() - (Date.now() - startedAt))
+        const opened = await this.openItemWithinBudget(link, remainingMs)
+        if (opened) {
           return {
             toast: { type: 'success', content: '正在桥接电脑上打开 Orca。' },
             ...refresh()
           }
-        } catch {
-          this.logEvent('warn', 'items', `无法打开 Orca 事项 #${card.itemNumber}`, config.id)
         }
+        this.logEvent('warn', 'items', `无法打开 Orca 事项 #${card.itemNumber}`, config.id)
       }
       return {
         toast: { type: 'error', content: `请在 Orca → Bots → Items 搜索 #${card.itemNumber}。` },

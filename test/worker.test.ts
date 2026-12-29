@@ -82,6 +82,20 @@ function rawOpenCard(response: OpenActionResponse | undefined): object {
   return response!.card!.data
 }
 
+/** Rejects instead of hanging when a callback ignores its response budget. */
+function settleWithin<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new Error('card callback did not return within the test budget')),
+      timeoutMs
+    )
+  })
+  return Promise.race([promise, timeout]).finally(() => {
+    if (timer !== undefined) clearTimeout(timer)
+  })
+}
+
 const EMPTY_PROFILE = {
   id: 'default',
   name: 'Feishu App',
@@ -1877,6 +1891,91 @@ test('a failed open returns a fresh nonce so the same card can be opened again',
     assert.notEqual(openActionValue(rawOpenCard(retried)).nonce, next.nonce)
     assert.equal(attempts, 2)
     assert.equal(cli.calls.handoffs.length, 0)
+  } finally {
+    main.resetRuntimeOverrides()
+    await worker.deactivate()
+  }
+})
+
+test('a hanging open returns within the callback budget and can be clicked again', async () => {
+  const channel = fakeChannel([])
+  const cli = fakeCli({
+    uid: 'u1', number: 42, owner: { name: 'TestBot', botId: 'owner-1' },
+    title: 'Question', status: 'needs_you', chat: { id: 'chat-1' },
+    question: null, version: 4, lastEventId: 'evt-1', updatedAt: 1
+  })
+  let attempts = 0
+  const { worker } = await connectedWorker({
+    channel, cli,
+    overrides: {
+      cardActionBudgetMs: 20,
+      openItemLink: () => {
+        attempts += 1
+        if (attempts === 1) return new Promise<void>(() => {})
+        return Promise.resolve()
+      }
+    }
+  })
+  try {
+    await main.pollItemsOnceForTest()
+    const sent = channel.sent.find((record) => record.input.card)!
+    const initial = openActionValue(sent.input.card)
+    const value = { kind: 'orca_item_open', itemNumber: 42, askEventId: 'evt-1', profileId: 'default' }
+    const click = (next: Record<string, unknown>) =>
+      main.dispatchCardActionForTest('default', {
+        messageId: sent.messageId,
+        operator: { openId: 'ou_user' },
+        action: { value: next }
+      }) as Promise<OpenActionResponse | undefined>
+    const started = Date.now()
+    const first = await settleWithin(click({ ...value, nonce: initial.nonce }), 1000)
+    assert.ok(Date.now() - started < 1000)
+    assert.equal(first?.toast?.type, 'error')
+    const next = openActionValue(rawOpenCard(first))
+    assert.notEqual(next.nonce, initial.nonce)
+    assert.equal(attempts, 1)
+    const second = await settleWithin(click(next), 1000)
+    assert.equal(second?.toast?.type, 'success')
+    assert.equal(attempts, 2)
+    assert.notEqual(openActionValue(rawOpenCard(second)).nonce, next.nonce)
+  } finally {
+    main.resetRuntimeOverrides()
+    await worker.deactivate()
+  }
+})
+
+test('a slow open that finishes after the callback budget is treated as a failure', async () => {
+  const channel = fakeChannel([])
+  const cli = fakeCli({
+    uid: 'u1', number: 42, owner: { name: 'TestBot', botId: 'owner-1' },
+    title: 'Question', status: 'needs_you', chat: { id: 'chat-1' },
+    question: null, version: 4, lastEventId: 'evt-1', updatedAt: 1
+  })
+  const { worker } = await connectedWorker({
+    channel, cli,
+    overrides: {
+      cardActionBudgetMs: 20,
+      openItemLink: () => new Promise<void>((resolve) => { setTimeout(resolve, 500) })
+    }
+  })
+  try {
+    await main.pollItemsOnceForTest()
+    const sent = channel.sent.find((record) => record.input.card)!
+    const initial = openActionValue(sent.input.card)
+    const value = { kind: 'orca_item_open', itemNumber: 42, askEventId: 'evt-1', profileId: 'default' }
+    const started = Date.now()
+    const response = (await settleWithin(
+      main.dispatchCardActionForTest('default', {
+        messageId: sent.messageId,
+        operator: { openId: 'ou_user' },
+        action: { value: { ...value, nonce: initial.nonce } }
+      }) as Promise<OpenActionResponse | undefined>,
+      1500
+    ))
+    assert.ok(Date.now() - started < 400)
+    assert.equal(response?.toast?.type, 'error')
+    const next = openActionValue(rawOpenCard(response))
+    assert.notEqual(next.nonce, initial.nonce)
   } finally {
     main.resetRuntimeOverrides()
     await worker.deactivate()

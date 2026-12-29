@@ -1,5 +1,4 @@
-import { execFile } from 'node:child_process'
-import { promisify } from 'node:util'
+import { spawn } from 'node:child_process'
 import type { OrcaItem } from './item-format'
 
 // Matches Orca's bot deep-link grammar. Nothing supplied by the card may become a URL.
@@ -14,23 +13,75 @@ export function itemLink(botId: string | undefined, number: number): string | nu
   return id && id !== 'access-request' ? `orca://bot/${id}?botItem=${number}` : null
 }
 
-/** Only called from a verified DM click on the computer running the bridge. */
-export async function openItemLink(link: string): Promise<void> {
-  const run = promisify(execFile)
-  const options = { timeout: 1800, windowsHide: true, shell: false }
+/** Default outer hard timeout for one desktop launch attempt. */
+export const OPEN_ITEM_TIMEOUT_MS = 1800
+
+/**
+ * Only called from a verified DM click on the computer running the bridge.
+ * Launches the desktop opener detached with ignored stdio and unrefs it so a
+ * child (or grandchild) holding stdio can never stall the card callback. The
+ * caller may pass a shorter timeout aligned with the remaining callback budget;
+ * a timeout is reported as a failed open.
+ */
+export function openItemLink(link: string, timeoutMs = OPEN_ITEM_TIMEOUT_MS): Promise<void> {
+  let command: string
+  let args: string[]
   switch (process.platform) {
     case 'darwin':
-      await run('/usr/bin/open', [link], options)
+      command = '/usr/bin/open'
+      args = [link]
       break
     case 'win32':
-      await run('rundll32.exe', ['url.dll,FileProtocolHandler', link], options)
+      command = 'rundll32.exe'
+      args = ['url.dll,FileProtocolHandler', link]
       break
     case 'linux':
-      await run('xdg-open', [link], options)
+      command = 'xdg-open'
+      args = [link]
       break
     default:
-      throw new Error('Unsupported desktop')
+      return Promise.reject(new Error('Unsupported desktop'))
   }
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    return Promise.reject(new Error('Opening Orca timed out'))
+  }
+  return new Promise<void>((resolve, reject) => {
+    let settled = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const finish = (error?: unknown): void => {
+      if (settled) return
+      settled = true
+      if (timer !== undefined) clearTimeout(timer)
+      if (error === undefined) resolve()
+      else reject(error instanceof Error ? error : new Error(String(error)))
+    }
+    let child: ReturnType<typeof spawn>
+    try {
+      child = spawn(command, args, {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+        shell: false
+      })
+    } catch (error) {
+      finish(error)
+      return
+    }
+    timer = setTimeout(() => {
+      try {
+        child.kill()
+        child.unref()
+      } catch {
+        // The launcher may already be gone; the timeout is still a failure.
+      }
+      finish(new Error('Opening Orca timed out'))
+    }, timeoutMs)
+    child.once('error', (error) => finish(error))
+    child.once('spawn', () => {
+      child.unref()
+      finish()
+    })
+  })
 }
 
 export function isGroupSeat(id: string | undefined): boolean {

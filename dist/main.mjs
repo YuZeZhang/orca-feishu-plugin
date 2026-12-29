@@ -10966,7 +10966,7 @@ var require_promisify = __commonJS({
   "node_modules/axios/node_modules/agent-base/dist/src/promisify.js"(exports) {
     "use strict";
     Object.defineProperty(exports, "__esModule", { value: true });
-    function promisify2(fn) {
+    function promisify(fn) {
       return function(req, opts) {
         return new Promise((resolve2, reject) => {
           fn.call(this, req, opts, (err, rtn) => {
@@ -10979,7 +10979,7 @@ var require_promisify = __commonJS({
         });
       };
     }
-    exports.default = promisify2;
+    exports.default = promisify;
   }
 });
 
@@ -145849,8 +145849,7 @@ function buildLegacyAnsweredDecisionCard(input) {
 }
 
 // src/item-routing.ts
-import { execFile as execFile2 } from "node:child_process";
-import { promisify } from "node:util";
+import { spawn } from "node:child_process";
 function itemOwnerId(id, number) {
   if (!id || !/^[A-Za-z0-9_-]{1,128}$/.test(id)) return null;
   if (!Number.isInteger(number) || number < 1 || number > 9999999999) return null;
@@ -145860,22 +145859,65 @@ function itemLink(botId, number) {
   const id = itemOwnerId(botId, number);
   return id && id !== "access-request" ? `orca://bot/${id}?botItem=${number}` : null;
 }
-async function openItemLink(link) {
-  const run = promisify(execFile2);
-  const options = { timeout: 1800, windowsHide: true, shell: false };
+var OPEN_ITEM_TIMEOUT_MS = 1800;
+function openItemLink(link, timeoutMs = OPEN_ITEM_TIMEOUT_MS) {
+  let command;
+  let args;
   switch (process.platform) {
     case "darwin":
-      await run("/usr/bin/open", [link], options);
+      command = "/usr/bin/open";
+      args = [link];
       break;
     case "win32":
-      await run("rundll32.exe", ["url.dll,FileProtocolHandler", link], options);
+      command = "rundll32.exe";
+      args = ["url.dll,FileProtocolHandler", link];
       break;
     case "linux":
-      await run("xdg-open", [link], options);
+      command = "xdg-open";
+      args = [link];
       break;
     default:
-      throw new Error("Unsupported desktop");
+      return Promise.reject(new Error("Unsupported desktop"));
   }
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    return Promise.reject(new Error("Opening Orca timed out"));
+  }
+  return new Promise((resolve2, reject) => {
+    let settled = false;
+    let timer;
+    const finish = (error) => {
+      if (settled) return;
+      settled = true;
+      if (timer !== void 0) clearTimeout(timer);
+      if (error === void 0) resolve2();
+      else reject(error instanceof Error ? error : new Error(String(error)));
+    };
+    let child;
+    try {
+      child = spawn(command, args, {
+        detached: true,
+        stdio: "ignore",
+        windowsHide: true,
+        shell: false
+      });
+    } catch (error) {
+      finish(error);
+      return;
+    }
+    timer = setTimeout(() => {
+      try {
+        child.kill();
+        child.unref();
+      } catch {
+      }
+      finish(new Error("Opening Orca timed out"));
+    }, timeoutMs);
+    child.once("error", (error) => finish(error));
+    child.once("spawn", () => {
+      child.unref();
+      finish();
+    });
+  });
 }
 function isGroupSeat(id) {
   return id?.startsWith("bot-group-member-") === true;
@@ -151119,7 +151161,7 @@ function routeIsStop(message) {
 }
 
 // src/presence.ts
-import { execFile as execFile3 } from "node:child_process";
+import { execFile as execFile2 } from "node:child_process";
 var PRESENCE_CACHE_TTL_MS = 15e3;
 var PRESENCE_COMMAND_TIMEOUT_MS = 2e3;
 var PRESENCE_WIN32_TIMEOUT_MS = 7e3;
@@ -151160,7 +151202,7 @@ var WIN32_PRESENCE_SCRIPT = [
 ].join("\n");
 function defaultPresenceRunner(file, args, options) {
   return new Promise((resolve2, reject) => {
-    execFile3(
+    execFile2(
       file,
       [...args],
       { timeout: options.timeoutMs, windowsHide: true, maxBuffer: 64 * 1024 },
@@ -154451,8 +154493,31 @@ var FeishuBridgeRuntime = class {
     const budgetOverride = runtimeOverrides.cardActionBudgetMs;
     return typeof budgetOverride === "number" && Number.isFinite(budgetOverride) && budgetOverride > 0 ? budgetOverride : CARD_ACTION_IMMEDIATE_BUDGET_MS;
   }
+  /**
+   * Launches the desktop opener within the remaining callback budget. A slow
+   * or stuck child is a failed open, never a blocked card-event queue.
+   */
+  async openItemWithinBudget(link, budgetMs) {
+    if (budgetMs <= 0) return false;
+    const opener = runtimeOverrides.openItemLink ?? openItemLink;
+    const attempt = Promise.resolve().then(() => opener(link, budgetMs)).then(
+      () => true,
+      () => false
+    );
+    let timer;
+    const timeout = new Promise((resolve2) => {
+      timer = setTimeout(() => resolve2(false), budgetMs);
+      timer.unref?.();
+    });
+    try {
+      return await Promise.race([attempt, timeout]);
+    } finally {
+      if (timer !== void 0) clearTimeout(timer);
+    }
+  }
   async onCardAction(instance, event) {
     if (!this.isCurrentInstance(instance)) return;
+    const startedAt = Date.now();
     const config = instance.profile;
     const rawActionValue = event?.action?.value;
     if (rawActionValue && typeof rawActionValue === "object" && !Array.isArray(rawActionValue) && rawActionValue.kind === SELF_CHECK_CALLBACK_KIND) {
@@ -154504,15 +154569,15 @@ var FeishuBridgeRuntime = class {
       };
       const link = itemLink(card.botId, card.itemNumber);
       if (link) {
-        try {
-          await (runtimeOverrides.openItemLink ?? openItemLink)(link);
+        const remainingMs = Math.max(0, this.cardActionBudgetMs() - (Date.now() - startedAt));
+        const opened = await this.openItemWithinBudget(link, remainingMs);
+        if (opened) {
           return {
             toast: { type: "success", content: "\u6B63\u5728\u6865\u63A5\u7535\u8111\u4E0A\u6253\u5F00 Orca\u3002" },
             ...refresh()
           };
-        } catch {
-          this.logEvent("warn", "items", `\u65E0\u6CD5\u6253\u5F00 Orca \u4E8B\u9879 #${card.itemNumber}`, config.id);
         }
+        this.logEvent("warn", "items", `\u65E0\u6CD5\u6253\u5F00 Orca \u4E8B\u9879 #${card.itemNumber}`, config.id);
       }
       return {
         toast: { type: "error", content: `\u8BF7\u5728 Orca \u2192 Bots \u2192 Items \u641C\u7D22 #${card.itemNumber}\u3002` },
