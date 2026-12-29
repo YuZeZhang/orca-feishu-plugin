@@ -103,7 +103,8 @@ import {
 import { truncateUtf16 } from './chunk'
 import { describeChatListError } from './chat-error'
 import { Deduper } from './dedup'
-import { shouldRetryWithoutThread } from './delivery'
+import { Delivery, shouldRetryWithoutThread } from './delivery'
+import { MAX_DIRECT_SEND_LENGTH } from './protocol'
 import { isValidDiscoveredChatId, DiscoveredGroupStore } from './discovered-groups'
 import {
   SelfCheckManager,
@@ -151,7 +152,7 @@ import type { GroupHistorySource } from './group-context'
 import { SessionSwitchGate, type SessionSwitchLease } from './session-gate'
 import { OwnMessageIds } from './own-message'
 import { installSystemCaTrust } from './system-ca'
-import { sanitizeHandoffText } from './text'
+import { normalizeDirectSendText } from './text'
 import { UpdateChecker, type UpdateCheckerOptions } from './update-checker'
 import type {
   ActionResult,
@@ -189,7 +190,6 @@ import type {
 
 const CHAT_DESCRIPTION_MAX_LENGTH = 80
 const SESSION_PREVIEW_MAX_LENGTH = 160
-const PANEL_SEND_MAX_LENGTH = 2000
 const PANEL_SEND_DEDUP_TTL_MS = 60_000
 const PANEL_SEND_DEDUP_MAX_ENTRIES = 200
 const PANEL_SEND_CLIENT_ID_MAX_LENGTH = 128
@@ -317,7 +317,7 @@ function isBlankWorkerProfile(app: AppProfileConfig): boolean {
 
 type PanelSendDedupEntry =
   | { state: 'inflight'; promise: Promise<ActionResult> }
-  | { state: 'done'; expiresAt: number }
+  | { state: 'done'; expiresAt: number; result: ActionResult }
 
 /** All per-profile connection state; nothing is shared between two apps. */
 interface UrgentDecisionCard {
@@ -3488,34 +3488,46 @@ class FeishuBridgeRuntime {
     }
   }
 
-  private rememberPanelSendDedup(instance: AppInstance, requestId: string, now: number): void {
+  private rememberPanelSendDedup(
+    instance: AppInstance,
+    requestId: string,
+    now: number,
+    result: ActionResult
+  ): void {
     instance.panelSendDedup.delete(requestId)
     this.evictPanelSendDedupForInsert(instance, now)
     instance.panelSendDedup.set(requestId, {
       state: 'done',
-      expiresAt: now + PANEL_SEND_DEDUP_TTL_MS
+      expiresAt: now + PANEL_SEND_DEDUP_TTL_MS,
+      result
     })
   }
 
-  private describePanelSendError(error: unknown): string {
-    const code = (error as { code?: unknown } | null | undefined)?.code
+  private describePanelSendError(error: unknown, rejectionCode?: string): string {
+    const rawCode = (error as { code?: unknown } | null | undefined)?.code
+    const code =
+      typeof rawCode === 'string' || typeof rawCode === 'number' ? rawCode : rejectionCode
     if (code === 'permission_denied' || code === 403 || code === 99991672) {
       return '发送消息失败：应用缺少发送消息权限，请检查开发者后台配置。'
     }
     if (code === 'rate_limited' || code === 429) {
       return '发送消息失败：请求过于频繁，请稍后重试。'
     }
-    if (code === 'not_connected' || code === 'send_timeout') {
-      return '发送消息失败：网络或长连接暂时不可用，请稍后重试。'
+    if (code === 'format_error') {
+      return '发送消息失败：消息未发送（原因：format_error），请检查消息格式后重试。'
     }
-    return '发送消息失败，请稍后重试。'
+    if (code === 'target_revoked') {
+      return '发送消息失败：消息未发送（原因：target_revoked），目标消息已撤回或不存在，请刷新后重试。'
+    }
+    if (code === 'not_connected' || code === 'send_timeout') {
+      return '发送消息失败：网络或长连接暂时不可用，消息可能已发送，请先核对目标会话。'
+    }
+    return '发送消息失败：消息可能已发送，请先核对目标会话。'
   }
 
   /**
-   * Sends one plain-text message from the panel directly to an existing, bound
-   * Feishu conversation of this app. Refuses unbound chat ids, disconnected
-   * apps, empty or >2000-char text; deduplicates by `clientRequestId` for 60 s
-   * (max 200 entries); never logs the message body.
+   * Uses the bound app's reply mode. Deduplicate the entire request, including
+   * partial delivery, without retaining message bodies or SDK errors.
    */
   private async sendToMapping(
     profileId: string | undefined,
@@ -3534,12 +3546,12 @@ class FeishuBridgeRuntime {
     if (typeof text !== 'string') {
       return { ok: false, error: '消息内容不能为空。' }
     }
-    const cleaned = sanitizeHandoffText(text.replace(/\r\n?/g, '\n')).trim()
+    const cleaned = normalizeDirectSendText(text)
     if (!cleaned) {
       return { ok: false, error: '消息内容不能为空。' }
     }
-    if (cleaned.length > PANEL_SEND_MAX_LENGTH) {
-      return { ok: false, error: `消息内容不能超过 ${PANEL_SEND_MAX_LENGTH} 个字符。` }
+    if (cleaned.length > MAX_DIRECT_SEND_LENGTH) {
+      return { ok: false, error: `消息内容不能超过 ${MAX_DIRECT_SEND_LENGTH} 个字符。` }
     }
     const resolved = await this.resolveMapping(profileId, key, false)
     if (!resolved.ok) return { ok: false, error: resolved.error }
@@ -3564,7 +3576,7 @@ class FeishuBridgeRuntime {
       const existing = instance.panelSendDedup.get(dedupeId)
       if (existing) {
         if (existing.state === 'inflight') return existing.promise
-        if (existing.expiresAt > now) return { ok: true }
+        if (existing.expiresAt > now) return existing.result
         instance.panelSendDedup.delete(dedupeId)
       }
     }
@@ -3581,45 +3593,59 @@ class FeishuBridgeRuntime {
 
     let promiseRef: Promise<ActionResult> | null = null
     const sendPromise = Promise.resolve().then(async (): Promise<ActionResult> => {
-      let succeeded = false
+      let sent = 0
+      let failure: unknown
+      let rejectionCode: string | undefined
+      let result: ActionResult | undefined
       try {
-        if (!this.isCurrentChannel(instance, channel) || instance.state !== 'connected') {
-          return { ok: false, error: '应用已断开或已删除。' }
-        }
-        if (threadKey) {
-          try {
-            await channel.send(
-              chatId,
-              { text: cleaned },
-              { replyTo: threadKey, replyInThread: true }
-            )
-          } catch (error) {
-            if (
-              !shouldRetryWithoutThread(error) ||
-              !this.isCurrentChannel(instance, channel) ||
-              instance.state !== 'connected'
-            ) {
-              throw error
+        const disconnected = () =>
+          !this.isCurrentChannel(instance, channel) || instance.state !== 'connected'
+        if (disconnected()) return { ok: false, error: '应用已断开或已删除。' }
+
+        // Keep delivery local to this request. Delivery's logger only emits
+        // fixed fallback text plus reason codes, never SDK error bodies.
+        const delivery = new Delivery(
+          {
+            send: async (target, input, options) => {
+              try {
+                const receipt = await channel.send(target, input, options)
+                sent += 1
+                return receipt
+              } catch (error) {
+                // A timeout may already have posted the card. Only an explicit
+                // rejection of the format or thread permits a second attempt.
+                const code = (error as { code?: unknown } | null)?.code
+                if (code === 'format_error' || code === 'target_revoked') {
+                  rejectionCode = code
+                }
+                if (code !== 'format_error' && !(options?.replyInThread && shouldRetryWithoutThread(error))) {
+                  failure = error ?? new Error('Send failed')
+                }
+                throw error
+              }
             }
-            this.logEvent(
-              'warn',
-              'mapping',
-              `面板直发话题消息失败，降级为普通回复（范围：${scope}，长度：${cleaned.length}）`,
-              instance.profile.id
-            )
-            await channel.send(chatId, { text: cleaned }, { replyTo: threadKey })
+          },
+          {
+            isStopped: () => disconnected() || failure !== undefined,
+            retryThreadFormatError: true,
+            log: (message, level) =>
+              this.logEvent(level ?? 'warn', 'mapping', message, instance.profile.id)
           }
-        } else {
-          await channel.send(chatId, { text: cleaned })
-        }
-        succeeded = true
+        )
+        const delivered = await delivery.sendReply(chatId, cleaned, {
+          mode: instance.profile.replyCardMode,
+          replyTo: threadKey || undefined,
+          replyInThread: Boolean(threadKey)
+        })
+        if (!delivered) throw failure ?? new Error('Delivery incomplete')
+        result = { ok: true }
         this.logEvent(
           'info',
           'mapping',
           `面板直发消息成功（范围：${scope}，长度：${cleaned.length}）`,
           instance.profile.id
         )
-        return { ok: true }
+        return result
       } catch (error) {
         this.logEvent(
           'error',
@@ -3627,13 +3653,20 @@ class FeishuBridgeRuntime {
           `面板直发消息失败（范围：${scope}，长度：${cleaned.length}）`,
           instance.profile.id
         )
-        return { ok: false, error: this.describePanelSendError(error) }
+        result = {
+          ok: false,
+          partial: sent > 0,
+          error: sent > 0
+            ? '仅部分消息已发送，请先检查目标会话，再补发缺失内容。'
+            : this.describePanelSendError(error, rejectionCode)
+        }
+        return result
       } finally {
         if (dedupeId && promiseRef) {
           const entry = instance.panelSendDedup.get(dedupeId)
           if (entry?.state === 'inflight' && entry.promise === promiseRef) {
-            if (succeeded && this.isCurrentInstance(instance)) {
-              this.rememberPanelSendDedup(instance, dedupeId, nowFn())
+            if (sent > 0 && result && this.isCurrentInstance(instance)) {
+              this.rememberPanelSendDedup(instance, dedupeId, nowFn(), result)
             } else {
               instance.panelSendDedup.delete(dedupeId)
             }

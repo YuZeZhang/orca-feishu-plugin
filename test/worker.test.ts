@@ -11145,6 +11145,88 @@ test('mappings.list redacts/truncates lastAsked & lastSaid and backfills missing
   }
 })
 
+test('mapping.send renders a long report as ordered topic cards and never replays partial sends', async () => {
+  const key = 'oc_report\u0000thread:om_root'
+  const channel = fakeChannel([])
+  const sends: Array<{ input: unknown; options: unknown }> = []
+  let failSecond = false
+  Object.assign(channel.channel, {
+    async send(chatId: string, input: unknown, options: unknown) {
+      assert.equal(chatId, 'oc_report')
+      sends.push({ input, options })
+      if (failSecond && sends.length === 2) throw new Error('timeout')
+      return { messageId: 'om_sent_' + sends.length }
+    }
+  })
+  const { worker } = await connectedMappingWorker({
+    storage: { mappings: { [key]: {
+      orcaChatId: 'chat-topic',
+      updatedAt: 200,
+      scope: { chatType: 'group', botName: 'TestBot', threadKey: 'om_root' }
+    } } },
+    channel,
+    cli: mappingCli([]).cli,
+    config: { groupsEnabled: true, replyCardMode: 'smart' }
+  })
+  try {
+    const text = Array.from({ length: 5 }, (_, i) =>
+      `## Section ${i}\n\n| Check | Result |\n|---|---|\n| case-${i} | ${'pass '.repeat(85)}|`
+    ).join('\n\n')
+    assert.ok(text.length > 2000)
+    const send = (clientRequestId: string) =>
+      worker.request('mapping.send', { key, text, clientRequestId }) as Promise<ActionResult>
+    assert.equal((await send('complete')).ok, true)
+    assert.equal((await send('complete')).ok, true)
+    assert.equal(sends.length, 2)
+    for (const call of sends) {
+      assert.deepEqual(call.options, { replyTo: 'om_root', replyInThread: true })
+      assert.equal((call.input as { card: { schema: string } }).card.schema, '2.0')
+    }
+    const cards = JSON.stringify(sends.map((call) => call.input))
+    assert.match(cards, /collapsible_panel/)
+    for (let i = 0; i < 5; i++) assert.equal(cards.split('case-' + i).length, 2)
+
+    sends.length = 0
+    failSecond = true
+    const partial = await send('partial')
+    assert.equal(partial.ok, false)
+    assert.match(partial.error ?? '', /部分/)
+    assert.deepEqual(await send('partial'), partial)
+    assert.equal(sends.length, 2)
+  } finally {
+    main.resetRuntimeOverrides()
+    await worker.deactivate()
+  }
+})
+
+test('mapping.send honors classic mode and falls back only on explicit format rejection', async () => {
+  for (const mode of ['classic', 'expanded'] as const) {
+    const channel = fakeChannel([])
+    const attempts: string[] = []
+    const { worker } = await connectedMappingWorker({
+      storage: { mappings: { oc_report: {
+        orcaChatId: 'chat-dm', updatedAt: 100, scope: { chatType: 'p2p', botName: 'TestBot' }
+      } } },
+      channel, cli: mappingCli([]).cli, config: { replyCardMode: mode }
+    })
+    try {
+      Object.assign(channel.channel, {
+        async send(_chat: string, input: object) {
+          attempts.push(...Object.keys(input))
+          if (!('text' in input)) throw Object.assign(new Error('unsupported'), { code: 'format_error' })
+          return { messageId: 'om_plain' }
+        }
+      })
+      const result = await worker.request('mapping.send', { key: 'oc_report', text: '**hello**' }) as ActionResult
+      assert.equal(result.ok, true)
+      assert.deepEqual(attempts, mode === 'classic' ? ['markdown', 'text'] : ['card', 'markdown', 'text'])
+    } finally {
+      main.resetRuntimeOverrides()
+      await worker.deactivate()
+    }
+  }
+})
+
 test('mapping.send validates ownership/connection/text, deduplicates clientRequestId, supports topic fallback and never logs message body', async () => {
   const storage = {
     mappings: {
@@ -11234,7 +11316,7 @@ test('mapping.send validates ownership/connection/text, deduplicates clientReque
       assert.equal(denied.ok, false, `expected rejected key: ${badKey}`)
     }
 
-    // 3. Empty/control-only and >2000 UTF-16 text are rejected.
+    // 3. Empty/control-only and >4000 UTF-16 text are rejected.
     const emptyRes = (await worker.request('mapping.send', {
       key: 'oc_dm_send',
       text: ' \u0000\u202e\uD800 '
@@ -11242,7 +11324,7 @@ test('mapping.send validates ownership/connection/text, deduplicates clientReque
     assert.equal(emptyRes.ok, false)
     const tooLongRes = (await worker.request('mapping.send', {
       key: 'oc_dm_send',
-      text: 'a'.repeat(2001)
+      text: 'a'.repeat(4001)
     })) as { ok: boolean }
     assert.equal(tooLongRes.ok, false)
     assert.equal(sentCalls.length, 0)
@@ -11257,7 +11339,8 @@ test('mapping.send validates ownership/connection/text, deduplicates clientReque
     assert.equal(dmOk.ok, true)
     assert.equal(sentCalls.length, 1)
     assert.equal(sentCalls[0]!.chatId, 'oc_dm_send')
-    assert.deepEqual(sentCalls[0]!.input, { text: `${secretBody}\nLine2` })
+    const dm = sentCalls[0]!.input as { card: { body: { elements: unknown[] } } }
+    assert.deepEqual(dm.card.body.elements, [{ tag: 'markdown', content: `${secretBody}\nLine2` }])
     assert.equal(sentCalls[0]!.options, undefined)
 
     // 5. Idempotency within 60 s window; expires after 60 s.
@@ -11483,12 +11566,20 @@ test('mapping.send dedup is scoped per session key within one profile', async ()
     }
   }
   const baseChannel = fakeChannel([])
-  const sentCalls: Array<{ chatId: string; text: string }> = []
+  const sentCalls: Array<{ chatId: string; input: unknown }> = []
+  const deliveredContent = (input: unknown): string => {
+    if (input && typeof input === 'object') {
+      if ('markdown' in input) return String((input as { markdown: unknown }).markdown)
+      if ('card' in input) return JSON.stringify((input as { card: unknown }).card)
+      if ('text' in input) return String((input as { text: unknown }).text)
+    }
+    return ''
+  }
   ;(baseChannel.channel as unknown as Record<string, unknown>).send = async (
     chatId: string,
-    input: { text?: string }
+    input: unknown
   ) => {
-    sentCalls.push({ chatId, text: input.text ?? '' })
+    sentCalls.push({ chatId, input })
     return { messageId: `om_sent_${sentCalls.length}` }
   }
   const host = mockHost({ results: { 'secrets.protection': { status: 'os-keyring' } }, storage })
@@ -11531,6 +11622,11 @@ test('mapping.send dedup is scoped per session key within one profile', async ()
       sentCalls.map((call) => call.chatId),
       ['oc_dm_a', 'oc_dm_b']
     )
+    const contentA = deliveredContent(sentCalls[0]!.input)
+    const contentB = deliveredContent(sentCalls[1]!.input)
+    assert.match(contentA, /session A/)
+    assert.match(contentB, /session B/)
+    assert.notEqual(contentA, contentB)
 
     // The same session key still dedupes its own repeated request id.
     const duplicate = (await worker.request('mapping.send', {
@@ -13965,6 +14061,512 @@ test('v10 card callbacks keep a fixed class order: self-check, stop, multi form,
     const singleAnswered = await dispatch('ou_user', singleAction, 'om_single_any')
     assert.equal(singleAnswered?.toast?.type, 'success')
     assert.equal(cli.calls.handoffs.length, 1)
+  } finally {
+    main.resetRuntimeOverrides()
+    await worker.deactivate()
+  }
+})
+
+test('mapping.send retries a topic format_error without replyInThread and logs only a reason code', async () => {
+  const key = 'oc_topic_fmt\u0000thread:om_root'
+  const draft = 'TOPIC_FORMAT_SECRET_BODY_777'
+  const cases = [
+    { code: 230071, msg: 'The message does not support reply in thread.' },
+    { code: 230072, msg: '该消息不支持话题回复' }
+  ]
+  for (const { code, msg } of cases) {
+    const channel = fakeChannel([])
+    const attempts: Array<{ input: unknown; options: unknown }> = []
+    Object.assign(channel.channel, {
+      async send(
+        _chat: string,
+        input: unknown,
+        options?: { replyTo?: string; replyInThread?: boolean }
+      ) {
+        attempts.push({ input, options })
+        if (options?.replyInThread) {
+          throw Object.assign(new Error(msg), {
+            code: 'format_error',
+            cause: { response: { status: 400, data: { code, msg } } }
+          })
+        }
+        return { messageId: 'om_topic_plain' }
+      }
+    })
+    const { worker } = await connectedMappingWorker({
+      storage: {
+        mappings: {
+          [key]: {
+            orcaChatId: 'chat-topic',
+            updatedAt: 200,
+            scope: { chatType: 'group', botName: 'TestBot', threadKey: 'om_root' }
+          }
+        }
+      },
+      channel,
+      cli: mappingCli([]).cli,
+      config: { groupsEnabled: true, replyCardMode: 'classic' }
+    })
+    try {
+      const result = (await worker.request('mapping.send', {
+        key,
+        text: draft,
+        clientRequestId: `fmt-${code}`
+      })) as ActionResult
+      assert.equal(result.ok, true, msg)
+      assert.equal(attempts.length, 2, msg)
+      assert.deepEqual(attempts[0]!.options, { replyTo: 'om_root', replyInThread: true }, msg)
+      assert.deepEqual(attempts[1]!.options, { replyTo: 'om_root' }, msg)
+      const logs = (await worker.request('logs.list', { profileId: 'default' })) as {
+        entries: Array<{ message: string }>
+      }
+      const all = [...worker.logs, ...logs.entries.map((entry) => entry.message)].join('\n')
+      assert.match(all, /话题回复失败，降级为普通回复（原因：format_error）/, msg)
+      assert.equal(all.includes(draft), false, msg)
+      assert.equal(all.includes(msg), false, msg)
+      assert.equal(all.includes('reply in thread'), false, msg)
+    } finally {
+      main.resetRuntimeOverrides()
+      await worker.deactivate()
+    }
+  }
+})
+
+test('mapping.send does not retry a 230019 missing-topic format_error without replyInThread', async () => {
+  const key = 'oc_topic_missing\u0000thread:om_root'
+  const channel = fakeChannel([])
+  const attempts: Array<{ options?: { replyTo?: string; replyInThread?: boolean } }> = []
+  Object.assign(channel.channel, {
+    async send(
+      _chat: string,
+      _input: unknown,
+      options?: { replyTo?: string; replyInThread?: boolean }
+    ) {
+      attempts.push({ options })
+      throw Object.assign(new Error('话题不存在'), {
+        code: 'format_error',
+        cause: { response: { status: 400, data: { code: 230019, msg: '话题不存在' } } }
+      })
+    }
+  })
+  const { worker } = await connectedMappingWorker({
+    storage: {
+      mappings: {
+        [key]: {
+          orcaChatId: 'chat-topic',
+          updatedAt: 200,
+          scope: { chatType: 'group', botName: 'TestBot', threadKey: 'om_root' }
+        }
+      }
+    },
+    channel,
+    cli: mappingCli([]).cli,
+    config: { groupsEnabled: true, replyCardMode: 'classic' }
+  })
+  try {
+    const result = (await worker.request('mapping.send', {
+      key,
+      text: 'missing topic',
+      clientRequestId: 'fmt-230019'
+    })) as ActionResult
+    assert.equal(result.ok, false)
+    assert.match(result.error ?? '', /消息未发送/)
+    assert.ok(attempts.length >= 1)
+    assert.equal(
+      attempts.some((attempt) => attempt.options?.replyInThread !== true),
+      false,
+      '230019 must not retry without replyInThread'
+    )
+  } finally {
+    main.resetRuntimeOverrides()
+    await worker.deactivate()
+  }
+})
+
+test('mapping.send logs card and markdown fallbacks with reason codes only', async () => {
+  for (const mode of ['smart', 'classic'] as const) {
+    const channel = fakeChannel([])
+    const draft = 'FALLBACK_SECRET_BODY_888'
+    const attempts: string[] = []
+    Object.assign(channel.channel, {
+      async send(_chat: string, input: object) {
+        attempts.push(...Object.keys(input))
+        if ('card' in input) {
+          throw Object.assign(new Error(`card rejected ${draft}`), { code: 'format_error' })
+        }
+        if (mode === 'classic' && 'markdown' in input) {
+          throw Object.assign(new Error(`markdown rejected ${draft}`), { code: 'format_error' })
+        }
+        return { messageId: 'om_ok' }
+      }
+    })
+    const { worker } = await connectedMappingWorker({
+      storage: {
+        mappings: {
+          oc_fmt: {
+            orcaChatId: 'chat-dm',
+            updatedAt: 100,
+            scope: { chatType: 'p2p', botName: 'TestBot' }
+          }
+        }
+      },
+      channel,
+      cli: mappingCli([]).cli,
+      config: { replyCardMode: mode }
+    })
+    try {
+      const result = (await worker.request('mapping.send', {
+        key: 'oc_fmt',
+        text: draft
+      })) as ActionResult
+      assert.equal(result.ok, true)
+      assert.deepEqual(attempts, mode === 'smart' ? ['card', 'markdown'] : ['markdown', 'text'])
+      const logs = (await worker.request('logs.list', { profileId: 'default' })) as {
+        entries: Array<{ message: string }>
+      }
+      const all = [...worker.logs, ...logs.entries.map((entry) => entry.message)].join('\n')
+      if (mode === 'smart') {
+        assert.match(all, /回复卡片发送失败，降级为原消息格式（原因：format_error）/)
+      } else {
+        assert.match(all, /markdown 发送失败，改用纯文本（原因：format_error）/)
+      }
+      assert.equal(all.includes(draft), false)
+      assert.equal(all.includes('rejected'), false)
+    } finally {
+      main.resetRuntimeOverrides()
+      await worker.deactivate()
+    }
+  }
+})
+
+test('mapping.send caches a partial failure by clientRequestId and sends fresh with a new id', async () => {
+  const key = 'oc_partial'
+  const channel = fakeChannel([])
+  const sends: Array<{ input: unknown; options: unknown }> = []
+  let failSecond = true
+  Object.assign(channel.channel, {
+    async send(_chat: string, input: unknown, options: unknown) {
+      sends.push({ input, options })
+      if (failSecond && sends.length === 2) {
+        throw Object.assign(new Error('timeout'), { code: 'send_timeout' })
+      }
+      return { messageId: `om_${sends.length}` }
+    }
+  })
+  const { worker } = await connectedMappingWorker({
+    storage: {
+      mappings: {
+        [key]: {
+          orcaChatId: 'chat-dm',
+          updatedAt: 100,
+          scope: { chatType: 'p2p', botName: 'TestBot' }
+        }
+      }
+    },
+    channel,
+    cli: mappingCli([]).cli,
+    config: { replyCardMode: 'smart' }
+  })
+  try {
+    const longText = Array.from({ length: 5 }, (_, i) =>
+      `## Section ${i}\n\n| Check | Result |\n|---|---|\n| case-${i} | ${'pass '.repeat(85)}|`
+    ).join('\n\n')
+    const first = (await worker.request('mapping.send', {
+      key,
+      text: longText,
+      clientRequestId: 'partial-id'
+    })) as ActionResult
+    assert.equal(first.ok, false)
+    assert.equal(first.partial, true)
+    assert.match(first.error ?? '', /部分/)
+    assert.equal(sends.length, 2)
+    const retried = (await worker.request('mapping.send', {
+      key,
+      text: `  ${longText}\r\n`,
+      clientRequestId: 'partial-id'
+    })) as ActionResult
+    assert.deepEqual(retried, first)
+    assert.equal(sends.length, 2)
+    failSecond = false
+    const fresh = (await worker.request('mapping.send', {
+      key,
+      text: longText.replace('pass ', 'okay '),
+      clientRequestId: 'partial-id-2'
+    })) as ActionResult
+    assert.equal(fresh.ok, true)
+    assert.equal(sends.length, 4)
+  } finally {
+    main.resetRuntimeOverrides()
+    await worker.deactivate()
+  }
+})
+
+test('mapping.send tells the user to verify the chat after uncertain timeout or unknown failures', async () => {
+  for (const error of [
+    Object.assign(new Error('socket timeout'), { code: 'send_timeout' }),
+    new Error('mystery failure')
+  ]) {
+    const channel = fakeChannel([])
+    let calls = 0
+    Object.assign(channel.channel, {
+      async send() {
+        calls += 1
+        throw error
+      }
+    })
+    const { worker } = await connectedMappingWorker({
+      storage: {
+        mappings: {
+          oc_uncertain: {
+            orcaChatId: 'chat-dm',
+            updatedAt: 100,
+            scope: { chatType: 'p2p', botName: 'TestBot' }
+          }
+        }
+      },
+      channel,
+      cli: mappingCli([]).cli,
+      config: { replyCardMode: 'classic' }
+    })
+    try {
+      const result = (await worker.request('mapping.send', {
+        key: 'oc_uncertain',
+        text: 'hello'
+      })) as ActionResult
+      assert.equal(result.ok, false)
+      assert.match(result.error ?? '', /可能已发送，请先核对目标会话/)
+      assert.equal((result.error ?? '').includes('请稍后重试'), false)
+      assert.equal(calls, 1)
+    } finally {
+      main.resetRuntimeOverrides()
+      await worker.deactivate()
+    }
+  }
+})
+
+test('mapping.send accepts exactly 4000 characters at the direct-send boundary', async () => {
+  const channel = fakeChannel([])
+  const sends: Array<{ input: unknown; options: unknown }> = []
+  Object.assign(channel.channel, {
+    async send(_chat: string, input: unknown, options: unknown) {
+      sends.push({ input, options })
+      return { messageId: 'om_4000' }
+    }
+  })
+  const { worker } = await connectedMappingWorker({
+    storage: {
+      mappings: {
+        oc_limit: {
+          orcaChatId: 'chat-dm',
+          updatedAt: 100,
+          scope: { chatType: 'p2p', botName: 'TestBot' }
+        }
+      }
+    },
+    channel,
+    cli: mappingCli([]).cli,
+    config: { replyCardMode: 'classic' }
+  })
+  try {
+    const text = 'a'.repeat(4000)
+    const result = (await worker.request('mapping.send', {
+      key: 'oc_limit',
+      text,
+      clientRequestId: 'limit-4000'
+    })) as ActionResult
+    assert.equal(result.ok, true)
+    assert.equal(sends.length, 1)
+    assert.deepEqual(sends[0]!.input, { markdown: text })
+  } finally {
+    main.resetRuntimeOverrides()
+    await worker.deactivate()
+  }
+})
+
+test('mapping.send reports an explicit format rejection as not sent', async () => {
+  const channel = fakeChannel([])
+  let calls = 0
+  Object.assign(channel.channel, {
+    async send() {
+      calls += 1
+      const msg = 'The message does not support reply in thread.'
+      throw Object.assign(new Error(msg), {
+        code: 'format_error',
+        cause: { response: { status: 400, data: { code: 230071, msg } } }
+      })
+    }
+  })
+  const { worker } = await connectedMappingWorker({
+    storage: {
+      mappings: {
+        oc_reject_fmt: {
+          orcaChatId: 'chat-dm',
+          updatedAt: 100,
+          scope: { chatType: 'p2p', botName: 'TestBot' }
+        }
+      }
+    },
+    channel,
+    cli: mappingCli([]).cli
+  })
+  try {
+    const result = (await worker.request('mapping.send', {
+      key: 'oc_reject_fmt',
+      text: 'hello'
+    })) as ActionResult
+    assert.equal(result.ok, false)
+    assert.ok(calls >= 1)
+    assert.match(result.error ?? '', /消息未发送/)
+    assert.match(result.error ?? '', /format_error/)
+    assert.equal((result.error ?? '').includes('可能已发送'), false)
+  } finally {
+    main.resetRuntimeOverrides()
+    await worker.deactivate()
+  }
+})
+
+test('mapping.send reports a target_revoked rejection as not sent', async () => {
+  const channel = fakeChannel([])
+  let calls = 0
+  Object.assign(channel.channel, {
+    async send() {
+      calls += 1
+      throw Object.assign(new Error('The message was withdrawn.'), { code: 'target_revoked' })
+    }
+  })
+  const { worker } = await connectedMappingWorker({
+    storage: {
+      mappings: {
+        oc_reject_revoked: {
+          orcaChatId: 'chat-dm',
+          updatedAt: 100,
+          scope: { chatType: 'p2p', botName: 'TestBot' }
+        }
+      }
+    },
+    channel,
+    cli: mappingCli([]).cli
+  })
+  try {
+    const result = (await worker.request('mapping.send', {
+      key: 'oc_reject_revoked',
+      text: 'hello'
+    })) as ActionResult
+    assert.equal(result.ok, false)
+    assert.equal(calls, 1)
+    assert.match(result.error ?? '', /消息未发送/)
+    assert.match(result.error ?? '', /target_revoked/)
+    assert.equal((result.error ?? '').includes('可能已发送'), false)
+  } finally {
+    main.resetRuntimeOverrides()
+    await worker.deactivate()
+  }
+})
+
+test('mapping.send accepts exactly 4000 characters in the default smart mode', async () => {
+  const channel = fakeChannel([])
+  const sends: Array<{ input: unknown; options: unknown }> = []
+  Object.assign(channel.channel, {
+    async send(_chat: string, input: unknown, options: unknown) {
+      sends.push({ input, options })
+      return { messageId: `om_${sends.length}` }
+    }
+  })
+  const { worker } = await connectedMappingWorker({
+    storage: {
+      mappings: {
+        oc_limit_smart: {
+          orcaChatId: 'chat-dm',
+          updatedAt: 100,
+          scope: { chatType: 'p2p', botName: 'TestBot' }
+        }
+      }
+    },
+    channel,
+    cli: mappingCli([]).cli
+  })
+  try {
+    const text = 'a'.repeat(4000)
+    const result = (await worker.request('mapping.send', {
+      key: 'oc_limit_smart',
+      text,
+      clientRequestId: 'limit-smart-4000'
+    })) as ActionResult
+    assert.equal(result.ok, true)
+    assert.ok(sends.length >= 1)
+    for (const call of sends) {
+      assert.equal((call.input as { card?: { schema?: string } }).card?.schema, '2.0')
+    }
+  } finally {
+    main.resetRuntimeOverrides()
+    await worker.deactivate()
+  }
+})
+
+test('mapping.send lets the same clientRequestId resend after the 60-second partial cache expires', async () => {
+  const key = 'oc_partial_ttl'
+  const channel = fakeChannel([])
+  const sends: Array<{ input: unknown; options: unknown }> = []
+  let failSecond = true
+  Object.assign(channel.channel, {
+    async send(_chat: string, input: unknown, options: unknown) {
+      sends.push({ input, options })
+      if (failSecond && sends.length === 2) {
+        throw Object.assign(new Error('timeout'), { code: 'send_timeout' })
+      }
+      return { messageId: `om_${sends.length}` }
+    }
+  })
+  const cli = mappingCli([]).cli
+  const { worker } = await connectedMappingWorker({
+    storage: {
+      mappings: {
+        [key]: {
+          orcaChatId: 'chat-dm',
+          updatedAt: 100,
+          scope: { chatType: 'p2p', botName: 'TestBot' }
+        }
+      }
+    },
+    channel,
+    cli,
+    config: { replyCardMode: 'smart' }
+  })
+  let clock = 5_000_000
+  main.setRuntimeOverrides({
+    channelFactory: () => channel.channel,
+    cli: () => cli,
+    now: () => clock
+  })
+  try {
+    const report = Array.from({ length: 5 }, (_, i) =>
+      `## Section ${i}\n\n| Check | Result |\n|---|---|\n| case-${i} | ${'pass '.repeat(85)}|`
+    ).join('\n\n')
+    const first = (await worker.request('mapping.send', {
+      key,
+      text: report,
+      clientRequestId: 'ttl-id'
+    })) as ActionResult
+    assert.equal(first.ok, false)
+    assert.equal(first.partial, true)
+    assert.equal(sends.length, 2)
+    clock += 30_000
+    const cached = (await worker.request('mapping.send', {
+      key,
+      text: report,
+      clientRequestId: 'ttl-id'
+    })) as ActionResult
+    assert.deepEqual(cached, first)
+    assert.equal(sends.length, 2)
+    failSecond = false
+    clock += 30_001
+    const resent = (await worker.request('mapping.send', {
+      key,
+      text: report,
+      clientRequestId: 'ttl-id'
+    })) as ActionResult
+    assert.equal(resent.ok, true)
+    assert.equal(sends.length, 4)
   } finally {
     main.resetRuntimeOverrides()
     await worker.deactivate()

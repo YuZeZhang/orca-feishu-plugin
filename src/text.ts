@@ -63,3 +63,12 @@ export function sanitizeHandoffText(value: string): string {
     .replace(HANDOFF_FORMAT, '')
     .replace(LINE_SEPARATORS, '\n')
 }
+
+/**
+ * Normalizes one panel direct-send body exactly like the worker before
+ * validation and delivery: unify newlines, strip controls/format characters,
+ * then trim. Shared by the panel signature and `mapping.send`.
+ */
+export function normalizeDirectSendText(value: string): string {
+  return sanitizeHandoffText(value.replace(/\r\n?/g, '\n')).trim()
+}

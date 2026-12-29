@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { sanitizeCliText } from '../src/cli'
 import { buildProgressCard } from '../src/progress'
-import { collapseInlineUnrenderable, sanitizeHandoffText } from '../src/text'
+import { collapseInlineUnrenderable, normalizeDirectSendText, sanitizeHandoffText } from '../src/text'
 
 // Built from code points so this file contains no invisible literals.
 const code = (value: number): string => String.fromCharCode(value)
@@ -71,4 +71,11 @@ test('a progress card drops C1/bidi from untrusted text', () => {
     }
   })
   assert.doesNotMatch(JSON.stringify(card), C1_BIDI)
+})
+
+test('direct-send normalization trims and treats sanitized-only drafts as empty', () => {
+  const ZWSP = code(0x200b)
+  assert.equal(normalizeDirectSendText(`  a\r\nb  `), 'a\nb')
+  assert.equal(normalizeDirectSendText(` ${ZWSP}${RLO}${NUL}\n\t `), '')
+  assert.equal(normalizeDirectSendText(`${RLO}${code(0xd800)}`), '')
 })
