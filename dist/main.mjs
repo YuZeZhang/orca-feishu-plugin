@@ -123157,7 +123157,7 @@ var require_lib2 = __commonJS({
         throw new ConnectionConfigError("invalid websocket connection endpoint");
       }
     }
-    var describeError4 = (err) => {
+    var describeError3 = (err) => {
       const message = err === null || err === void 0 ? void 0 : err.message;
       return message ? message : String(err);
     };
@@ -123577,7 +123577,7 @@ var require_lib2 = __commonJS({
               yield this.handleEventData(data);
             }
           } catch (err) {
-            this.logger.error("[ws]", `failed to handle inbound frame: ${describeError4(err)}`);
+            this.logger.error("[ws]", `failed to handle inbound frame: ${describeError3(err)}`);
           }
         }));
         wsInstance === null || wsInstance === void 0 ? void 0 : wsInstance.on("error", (e) => {
@@ -123604,7 +123604,7 @@ var require_lib2 = __commonJS({
               const dataString = new TextDecoder("utf-8").decode(payload);
               pong = JSON.parse(dataString);
             } catch (err) {
-              this.logger.error("[ws]", `invalid pong payload: ${describeError4(err)}`);
+              this.logger.error("[ws]", `invalid pong payload: ${describeError3(err)}`);
               return;
             }
             const { PingInterval, ReconnectCount, ReconnectInterval, ReconnectNonce } = pong;
@@ -123640,7 +123640,7 @@ var require_lib2 = __commonJS({
               data: payload
             });
           } catch (err) {
-            this.logger.error("[ws]", `failed to merge event fragments, message_id: ${message_id}; trace_id: ${trace_id}; error: ${describeError4(err)}`);
+            this.logger.error("[ws]", `failed to merge event fragments, message_id: ${message_id}; trace_id: ${trace_id}; error: ${describeError3(err)}`);
             return;
           }
           if (!mergedData) {
@@ -144021,10 +144021,6 @@ function progressView(entries, maxSteps = 8, detail = true) {
 
 // src/delivery.ts
 var DEFAULT_MAX_DEDUPE_KEYS = 500;
-function describeError(error) {
-  if (error instanceof Error) return error.message;
-  return String(error);
-}
 function errorCodeOf(error) {
   if (!error || typeof error !== "object") return void 0;
   const record = error;
@@ -144032,6 +144028,31 @@ function errorCodeOf(error) {
     if (typeof value === "string" || typeof value === "number") return value;
   }
   return void 0;
+}
+function errorReason(error) {
+  const code = errorCodeOf(error);
+  return code === void 0 ? "unknown" : String(code);
+}
+function errorDetailText(error) {
+  const parts = [];
+  const visit2 = (value, depth) => {
+    if (depth > 4 || value === null || value === void 0) return;
+    if (typeof value === "string") {
+      parts.push(value);
+      return;
+    }
+    if (typeof value !== "object") return;
+    const record = value;
+    for (const key of ["message", "msg", "code", "error"]) {
+      const field = record[key];
+      if (typeof field === "string") parts.push(field);
+    }
+    for (const key of ["cause", "context", "data", "response"]) {
+      if (key in record) visit2(record[key], depth + 1);
+    }
+  };
+  visit2(error, 0);
+  return parts.join(" ");
 }
 var NO_THREAD_RETRY_CODES = /* @__PURE__ */ new Set([
   "send_timeout",
@@ -144057,6 +144078,14 @@ function shouldRetryWithoutThread(error) {
   const detail = `${typeof code === "string" ? code : ""} ${message}`;
   return /thread|topic|replyInThread|话题|回复/i.test(detail) && /support|unsupported|not support|incompatible|invalid|reject|失败/i.test(detail);
 }
+function shouldRetryWithoutThreadOnFormatError(error) {
+  if (errorCodeOf(error) !== "format_error") return false;
+  const detail = errorDetailText(error);
+  if (!/reply_in_thread|replyInThread|\bthread\b|\btopic\b|话题/i.test(detail)) return false;
+  return /support|unsupported|not\s+support|incompatible|invalid|reject|not\s+allowed|disallow|unrecognized|不允许|不支持|无效|失败/i.test(
+    detail
+  );
+}
 function isPermissionFailure2(error) {
   const code = errorCodeOf(error);
   if (code === 403 || code === "permission_denied" || code === 99991672) return true;
@@ -144079,6 +144108,7 @@ var Delivery = class {
   ownMessages;
   log;
   maxDedupeKeys;
+  retryThreadFormatError;
   /** Insertion-ordered so the oldest key is evicted first. */
   delivered = /* @__PURE__ */ new Set();
   constructor(channel, options = {}) {
@@ -144087,6 +144117,7 @@ var Delivery = class {
     this.ownMessages = options.ownMessages;
     this.log = options.log ?? (() => void 0);
     this.maxDedupeKeys = typeof options.maxDedupeKeys === "number" && options.maxDedupeKeys > 0 ? options.maxDedupeKeys : DEFAULT_MAX_DEDUPE_KEYS;
+    this.retryThreadFormatError = options.retryThreadFormatError === true;
   }
   /** True when this exact logical message already went out. */
   wasDelivered(dedupeKey) {
@@ -144111,8 +144142,9 @@ var Delivery = class {
       this.remember(dedupeKey);
       return messageId ? { delivered: true, messageId } : { delivered: true };
     } catch (error) {
-      this.log(`\u5916\u53D1\u6D88\u606F\u5931\u8D25\uFF1A${describeError(error)}`, "error");
-      return { delivered: false, permissionDenied: isPermissionFailure2(error) };
+      const reason = errorReason(error);
+      this.log(`\u5916\u53D1\u6D88\u606F\u5931\u8D25\uFF08\u539F\u56E0\uFF1A${reason}\uFF09\u3002`, "error");
+      return { delivered: false, permissionDenied: isPermissionFailure2(error), reason };
     }
   }
   /**
@@ -144131,7 +144163,7 @@ var Delivery = class {
       this.remember(dedupeKey);
       return true;
     } catch (error) {
-      this.log(`markdown \u53D1\u9001\u5931\u8D25\uFF0C\u6539\u7528\u7EAF\u6587\u672C\uFF1A${describeError(error)}`, "warn");
+      this.log(`markdown \u53D1\u9001\u5931\u8D25\uFF0C\u6539\u7528\u7EAF\u6587\u672C\uFF08\u539F\u56E0\uFF1A${errorReason(error)}\uFF09\u3002`, "warn");
     }
     if (this.isStopped()) return false;
     try {
@@ -144139,7 +144171,7 @@ var Delivery = class {
       this.remember(dedupeKey);
       return true;
     } catch (error) {
-      this.log(`\u7EAF\u6587\u672C\u53D1\u9001\u5931\u8D25\uFF1A${describeError(error)}`, "error");
+      this.log(`\u7EAF\u6587\u672C\u53D1\u9001\u5931\u8D25\uFF08\u539F\u56E0\uFF1A${errorReason(error)}\uFF09\u3002`, "error");
       return false;
     }
   }
@@ -144184,10 +144216,16 @@ var Delivery = class {
       );
       if (!result.delivered) {
         if (sent === 0) {
-          this.log("\u56DE\u590D\u5361\u7247\u53D1\u9001\u5931\u8D25\uFF0C\u964D\u7EA7\u4E3A\u539F\u6D88\u606F\u683C\u5F0F\u3002", "warn");
+          this.log(
+            `\u56DE\u590D\u5361\u7247\u53D1\u9001\u5931\u8D25\uFF0C\u964D\u7EA7\u4E3A\u539F\u6D88\u606F\u683C\u5F0F\uFF08\u539F\u56E0\uFF1A${result.reason ?? "unknown"}\uFF09\u3002`,
+            "warn"
+          );
           return this.sendReplyFallback(target, text2, options);
         }
-        this.log("\u56DE\u590D\u5361\u7247\u90E8\u5206\u53D1\u9001\u5931\u8D25\uFF0C\u5DF2\u505C\u6B62\u540E\u7EED\u5361\u7247\u3002", "error");
+        this.log(
+          `\u56DE\u590D\u5361\u7247\u90E8\u5206\u53D1\u9001\u5931\u8D25\uFF0C\u5DF2\u505C\u6B62\u540E\u7EED\u5361\u7247\uFF08\u539F\u56E0\uFF1A${result.reason ?? "unknown"}\uFF09\u3002`,
+          "error"
+        );
         return false;
       }
       sent += 1;
@@ -144238,10 +144276,11 @@ ${footer}` : chunk2;
     try {
       return await this.channel.send(target, input, options);
     } catch (error) {
-      if (options?.replyInThread !== true || this.isStopped() || !shouldRetryWithoutThread(error)) {
+      const retryable = shouldRetryWithoutThread(error) || this.retryThreadFormatError && shouldRetryWithoutThreadOnFormatError(error);
+      if (options?.replyInThread !== true || this.isStopped() || !retryable) {
         throw error;
       }
-      this.log(`\u8BDD\u9898\u56DE\u590D\u5931\u8D25\uFF0C\u964D\u7EA7\u4E3A\u666E\u901A\u56DE\u590D\uFF1A${describeError(error)}`, "warn");
+      this.log(`\u8BDD\u9898\u56DE\u590D\u5931\u8D25\uFF0C\u964D\u7EA7\u4E3A\u666E\u901A\u56DE\u590D\uFF08\u539F\u56E0\uFF1A${errorReason(error)}\uFF09\u3002`, "warn");
       return await this.channel.send(
         target,
         input,
@@ -145104,7 +145143,7 @@ function elapsedSeconds(startedAt, now) {
   if (!Number.isFinite(startedAt) || !Number.isFinite(now)) return 0;
   return Math.max(0, Math.round((now - startedAt) / 1e3));
 }
-function describeError2(error) {
+function describeError(error) {
   if (error instanceof Error) return sanitizeCliText(error.message);
   return sanitizeCliText(String(error));
 }
@@ -145346,7 +145385,7 @@ var ProgressCard = class {
       return true;
     } catch (error) {
       this.failures += 1;
-      if (this.failures === 1) this.log(`\u8FDB\u5EA6\u5361\u7247\u66F4\u65B0\u5931\u8D25\uFF1A${describeError2(error)}`, "warn");
+      if (this.failures === 1) this.log(`\u8FDB\u5EA6\u5361\u7247\u66F4\u65B0\u5931\u8D25\uFF1A${describeError(error)}`, "warn");
       if (this.failures >= this.maxFailures) await this.recall();
       return false;
     }
@@ -145360,7 +145399,7 @@ var ProgressCard = class {
     try {
       await recallMessage.call(this.channel, this.messageId);
     } catch (error) {
-      this.log(`\u64A4\u56DE\u8FDB\u5EA6\u5361\u7247\u5931\u8D25\uFF1A${describeError2(error)}`, "warn");
+      this.log(`\u64A4\u56DE\u8FDB\u5EA6\u5361\u7247\u5931\u8D25\uFF1A${describeError(error)}`, "warn");
     }
   }
 };
@@ -148681,7 +148720,7 @@ var Bridge = class {
         else paired = outcome === true;
       }
     } catch (error) {
-      this.logActive(`\u914D\u5BF9\u5904\u7406\u5931\u8D25\uFF1A${describeError3(error)}`, "error");
+      this.logActive(`\u914D\u5BF9\u5904\u7406\u5931\u8D25\uFF1A${describeError2(error)}`, "error");
     }
     if (!this.active() || cancelled) return;
     await this.notify(message, paired ? NOTIFY.pairSuccess : NOTIFY.pairFailed, true);
@@ -148894,7 +148933,7 @@ var Bridge = class {
         try {
           await this.process(queued, control);
         } catch (error) {
-          this.logActive(`\u5904\u7406\u6D88\u606F\u5931\u8D25\uFF1A${describeError3(error)}`, "error");
+          this.logActive(`\u5904\u7406\u6D88\u606F\u5931\u8D25\uFF1A${describeError2(error)}`, "error");
         } finally {
           if (this.controls.get(control.messageId) === control) {
             this.controls.delete(control.messageId);
@@ -149139,7 +149178,7 @@ var Bridge = class {
       chats = await this.listChats(bot);
     } catch (error) {
       if (this.turnCancelled(item, control)) return;
-      this.logActive(`\u8BFB\u53D6 Bot \u4F1A\u8BDD\u5931\u8D25\uFF1A${describeError3(error)}`, "error");
+      this.logActive(`\u8BFB\u53D6 Bot \u4F1A\u8BDD\u5931\u8D25\uFF1A${describeError2(error)}`, "error");
       await this.noticeDrop(item, NOTIFY.chatListFailed);
       task.finish("error");
       return;
@@ -149159,7 +149198,7 @@ var Bridge = class {
         );
       } catch (error) {
         if (this.turnCancelled(item, control)) return;
-        this.logActive(`\u5220\u9664\u5931\u6548\u4F1A\u8BDD\u6620\u5C04\u5931\u8D25\uFF1A${describeError3(error)}`, "error");
+        this.logActive(`\u5220\u9664\u5931\u6548\u4F1A\u8BDD\u6620\u5C04\u5931\u8D25\uFF1A${describeError2(error)}`, "error");
       }
       if (this.turnCancelled(item, control)) return;
       orcaChatId = null;
@@ -149178,7 +149217,7 @@ var Bridge = class {
         });
       } catch (error) {
         if (this.turnCancelled(item, control)) return;
-        this.logActive(`\u5F15\u7528\u5185\u5BB9\u5C55\u5F00\u5931\u8D25\uFF0C\u5DF2\u964D\u7EA7\uFF1A${describeError3(error)}`, "warn");
+        this.logActive(`\u5F15\u7528\u5185\u5BB9\u5C55\u5F00\u5931\u8D25\uFF0C\u5DF2\u964D\u7EA7\uFF1A${describeError2(error)}`, "warn");
       }
       if (this.turnCancelled(item, control)) return;
       if (reference?.timedOut) this.logActive("\u5F15\u7528\u5185\u5BB9\u5C55\u5F00\u8D85\u65F6\uFF0C\u5DF2\u964D\u7EA7\u3002", "warn");
@@ -149194,7 +149233,7 @@ var Bridge = class {
         if (prepared.text) attachmentParts.push(prepared.text);
       } catch (error) {
         if (this.turnCancelled(item, control)) return;
-        this.logActive(`\u56FE\u7247\u9644\u4EF6\u5904\u7406\u5931\u8D25\uFF0C\u5DF2\u964D\u7EA7\uFF1A${describeError3(error)}`, "warn");
+        this.logActive(`\u56FE\u7247\u9644\u4EF6\u5904\u7406\u5931\u8D25\uFF0C\u5DF2\u964D\u7EA7\uFF1A${describeError2(error)}`, "warn");
       }
     }
     if (this.turnCancelled(item, control)) return;
@@ -149207,7 +149246,7 @@ var Bridge = class {
         if (prepared.text) attachmentParts.push(prepared.text);
       } catch (error) {
         if (this.turnCancelled(item, control)) return;
-        this.logActive(`\u6587\u4EF6\u9644\u4EF6\u5904\u7406\u5931\u8D25\uFF0C\u5DF2\u964D\u7EA7\uFF1A${describeError3(error)}`, "warn");
+        this.logActive(`\u6587\u4EF6\u9644\u4EF6\u5904\u7406\u5931\u8D25\uFF0C\u5DF2\u964D\u7EA7\uFF1A${describeError2(error)}`, "warn");
       }
     }
     const attachment = attachmentParts.join("\n\n");
@@ -149721,7 +149760,7 @@ var Bridge = class {
     try {
       await this.openRuns.put(record);
     } catch (error) {
-      this.logActive(`\u4FDD\u5B58\u5F85\u6062\u590D\u4EFB\u52A1\u5931\u8D25\uFF1A${describeError3(error)}`, "warn");
+      this.logActive(`\u4FDD\u5B58\u5F85\u6062\u590D\u4EFB\u52A1\u5931\u8D25\uFF1A${describeError2(error)}`, "warn");
     }
     return { startedAt, ttlMs };
   }
@@ -149756,7 +149795,7 @@ var Bridge = class {
     try {
       await this.deliveredRefs.load();
     } catch (error) {
-      this.logActive(`\u8BFB\u53D6\u5DF2\u63A8\u9001\u4EFB\u52A1\u5931\u8D25\uFF1A${describeError3(error)}`, "warn");
+      this.logActive(`\u8BFB\u53D6\u5DF2\u63A8\u9001\u4EFB\u52A1\u5931\u8D25\uFF1A${describeError2(error)}`, "warn");
       return "unknown";
     }
     return this.deliveredRefs.has(ref) ? "delivered" : "not_delivered";
@@ -149766,7 +149805,7 @@ var Bridge = class {
     try {
       await this.deliveredRefs.remember({ ref, messageId });
     } catch (error) {
-      this.logActive(`\u8BB0\u5F55\u5DF2\u63A8\u9001\u4EFB\u52A1\u5931\u8D25\uFF1A${describeError3(error)}`, "warn");
+      this.logActive(`\u8BB0\u5F55\u5DF2\u63A8\u9001\u4EFB\u52A1\u5931\u8D25\uFF1A${describeError2(error)}`, "warn");
     }
   }
   /**
@@ -150043,7 +150082,7 @@ ${cleanBody}` : cleanBody;
       try {
         await watch.completeProgress();
       } catch (error) {
-        this.logActive(`\u66F4\u65B0\u8D85\u65F6\u8FDB\u5EA6\u5361\u7247\u5931\u8D25\uFF1A${describeError3(error)}`, "warn");
+        this.logActive(`\u66F4\u65B0\u8D85\u65F6\u8FDB\u5EA6\u5361\u7247\u5931\u8D25\uFF1A${describeError2(error)}`, "warn");
       }
     }
   }
@@ -150061,7 +150100,7 @@ ${cleanBody}` : cleanBody;
       await this.mappings.remove(key);
       this.notifyMappingChanged();
     } catch (error) {
-      this.logActive(`\u91CD\u7F6E\u4F1A\u8BDD\u6620\u5C04\u5931\u8D25\uFF1A${describeError3(error)}`, "error");
+      this.logActive(`\u91CD\u7F6E\u4F1A\u8BDD\u6620\u5C04\u5931\u8D25\uFF1A${describeError2(error)}`, "error");
     }
   }
   /**
@@ -150323,7 +150362,7 @@ ${cleanBody}` : cleanBody;
           collected.push({ bot: owner, item: entry });
         }
       } catch (error) {
-        this.logActive(`\u8BFB\u53D6\u4E8B\u9879\u5931\u8D25\uFF1A${describeError3(error)}`, "error");
+        this.logActive(`\u8BFB\u53D6\u4E8B\u9879\u5931\u8D25\uFF1A${describeError2(error)}`, "error");
       }
     }
     if (collected.length === 0) {
@@ -150562,7 +150601,7 @@ ${cleanBody}` : cleanBody;
       });
     } catch (error) {
       const label = options.label ?? "\u8FDB\u5EA6\u5361\u7247";
-      this.logActive(`${label}\u53D1\u9001\u5931\u8D25\uFF1A${describeError3(error)}`, "error");
+      this.logActive(`${label}\u53D1\u9001\u5931\u8D25\uFF1A${describeError2(error)}`, "error");
       if (label === "\u79C1\u804A\u7EC6\u8282\u5361") {
         this.logActive("\u79C1\u804A\u7EC6\u8282\u5361\u4E0D\u53EF\u7528\uFF0C\u4EC5\u4FDD\u7559\u7FA4\u57FA\u7840\u5361\u3002", "warn");
       }
@@ -150600,7 +150639,7 @@ ${cleanBody}` : cleanBody;
         reply = await this.gateway.readReply(orcaChatId);
       } catch (error) {
         if (!stopped() && !warned) {
-          this.logActive(`\u8F6E\u8BE2 Bot \u56DE\u590D\u5931\u8D25\uFF1A${describeError3(error)}`, "error");
+          this.logActive(`\u8F6E\u8BE2 Bot \u56DE\u590D\u5931\u8D25\uFF1A${describeError2(error)}`, "error");
           warned = true;
         }
       }
@@ -150660,7 +150699,7 @@ ${cleanBody}` : cleanBody;
       const reply = await this.gateway.readReply(orcaChatId);
       return transcriptSnapshot(reply.entries);
     } catch (error) {
-      this.logActive(`\u53D1\u9001\u524D\u8BFB\u53D6\u804A\u5929\u8BB0\u5F55\u5931\u8D25\uFF0C\u4F7F\u7528\u7A7A\u57FA\u7EBF\uFF1A${describeError3(error)}`, "warn");
+      this.logActive(`\u53D1\u9001\u524D\u8BFB\u53D6\u804A\u5929\u8BB0\u5F55\u5931\u8D25\uFF0C\u4F7F\u7528\u7A7A\u57FA\u7EBF\uFF1A${describeError2(error)}`, "warn");
       return emptyTranscriptSnapshot();
     }
   }
@@ -150848,7 +150887,7 @@ ${cleanBody}` : cleanBody;
         images: collected.images.map((image) => image.source)
       };
     } catch (error) {
-      this.logActive(`\u89E3\u6790\u56DE\u590D\u4E2D\u7684\u672C\u5730\u56FE\u7247\u5931\u8D25\uFF0C\u5DF2\u964D\u7EA7\u4E3A\u7EAF\u6587\u5B57\uFF1A${describeError3(error)}`, "warn");
+      this.logActive(`\u89E3\u6790\u56DE\u590D\u4E2D\u7684\u672C\u5730\u56FE\u7247\u5931\u8D25\uFF0C\u5DF2\u964D\u7EA7\u4E3A\u7EAF\u6587\u5B57\uFF1A${describeError2(error)}`, "warn");
       return { text: text2, images: [] };
     }
   }
@@ -150859,7 +150898,7 @@ ${cleanBody}` : cleanBody;
       const collected = await this.outboundFiles.collect(text2);
       return { text: collected.text, files: collected.files };
     } catch (error) {
-      this.logActive(`\u89E3\u6790\u56DE\u590D\u4E2D\u7684\u672C\u5730\u6587\u4EF6\u5931\u8D25\uFF0C\u5DF2\u964D\u7EA7\u4E3A\u7EAF\u6587\u5B57\uFF1A${describeError3(error)}`, "warn");
+      this.logActive(`\u89E3\u6790\u56DE\u590D\u4E2D\u7684\u672C\u5730\u6587\u4EF6\u5931\u8D25\uFF0C\u5DF2\u964D\u7EA7\u4E3A\u7EAF\u6587\u5B57\uFF1A${describeError2(error)}`, "warn");
       return { text: text2, files: [] };
     }
   }
@@ -151022,7 +151061,7 @@ function stripLocalResourceMarkers(text2) {
   );
   return tidyText(out);
 }
-function describeError3(error) {
+function describeError2(error) {
   if (error instanceof Error) return sanitizeCliText(error.message);
   return sanitizeCliText(String(error));
 }
@@ -153277,7 +153316,7 @@ var FeishuBridgeRuntime = class {
       try {
         await this.flushPresenceHolds(instance);
       } catch (error) {
-        this.logEvent("warn", "items", `\u505C\u7528\u524D\u8865\u53D1\u6682\u7F13\u51B3\u7B56\u5361\u5931\u8D25\uFF1A${describeError3(error)}`, instance.profile.id);
+        this.logEvent("warn", "items", `\u505C\u7528\u524D\u8865\u53D1\u6682\u7F13\u51B3\u7B56\u5361\u5931\u8D25\uFF1A${describeError2(error)}`, instance.profile.id);
       }
       instance.bridge?.stop();
       instance.bridge = null;
@@ -153303,12 +153342,12 @@ var FeishuBridgeRuntime = class {
         try {
           await this.persistApps();
         } catch (error) {
-          this.logEvent("error", "config", `\u8FC1\u79FB\u914D\u7F6E\u5199\u56DE\u5931\u8D25\uFF1A${describeError3(error)}`);
+          this.logEvent("error", "config", `\u8FC1\u79FB\u914D\u7F6E\u5199\u56DE\u5931\u8D25\uFF1A${describeError2(error)}`);
         }
       }
     } catch (error) {
       this.apps = normalizeAppProfiles(null).apps;
-      this.logEvent("error", "config", `\u8BFB\u53D6\u914D\u7F6E\u5931\u8D25\uFF1A${describeError3(error)}`);
+      this.logEvent("error", "config", `\u8BFB\u53D6\u914D\u7F6E\u5931\u8D25\uFF1A${describeError2(error)}`);
     }
     for (const app of this.apps) {
       await this.materializeInstance(app);
@@ -153335,7 +153374,7 @@ var FeishuBridgeRuntime = class {
       }
     } catch (error) {
       hasSecret = false;
-      this.logEvent("warn", "secrets", `\u8BFB\u53D6\u5BC6\u94A5\u72B6\u6001\u5931\u8D25\uFF1A${describeError3(error)}`, profile.id);
+      this.logEvent("warn", "secrets", `\u8BFB\u53D6\u5BC6\u94A5\u72B6\u6001\u5931\u8D25\uFF1A${describeError2(error)}`, profile.id);
     }
     let rawHistory = null;
     const historyKey = refusedHistoryKeyForProfile(profile.id);
@@ -153646,7 +153685,7 @@ var FeishuBridgeRuntime = class {
       this.logEvent(
         "warn",
         "avatar",
-        `\u6E05\u9664\u65E7\u5934\u50CF\u7F13\u5B58\u5931\u8D25\uFF1A${describeError3(error)}`,
+        `\u6E05\u9664\u65E7\u5934\u50CF\u7F13\u5B58\u5931\u8D25\uFF1A${describeError2(error)}`,
         instance.profile.id
       );
     }
@@ -153898,7 +153937,7 @@ var FeishuBridgeRuntime = class {
         items = await this.cli.listItems(bot, { status: "needs-you", limit: 20 });
       } catch (error) {
         scanIncomplete = true;
-        this.logEvent("warn", "items", `\u8BFB\u53D6 ${bot} \u7684\u5F85\u786E\u8BA4\u4E8B\u9879\u5931\u8D25\uFF1A${describeError3(error)}`, instance.profile.id);
+        this.logEvent("warn", "items", `\u8BFB\u53D6 ${bot} \u7684\u5F85\u786E\u8BA4\u4E8B\u9879\u5931\u8D25\uFF1A${describeError2(error)}`, instance.profile.id);
         continue;
       }
       if (!this.isCurrentChannel(instance, channel)) return;
@@ -153918,7 +153957,7 @@ var FeishuBridgeRuntime = class {
         try {
           detail = await this.cli.showItem(listed.number);
         } catch (error) {
-          this.logEvent("warn", "items", `\u8BFB\u53D6\u4E8B\u9879 #${listed.number} \u5931\u8D25\uFF1A${describeError3(error)}`, instance.profile.id);
+          this.logEvent("warn", "items", `\u8BFB\u53D6\u4E8B\u9879 #${listed.number} \u5931\u8D25\uFF1A${describeError2(error)}`, instance.profile.id);
           continue;
         }
         if (!this.isCurrentChannel(instance, channel)) return;
@@ -154000,12 +154039,12 @@ var FeishuBridgeRuntime = class {
               this.logEvent(
                 "warn",
                 "items",
-                `\u4FDD\u5B58\u51B3\u7B56\u5361\u8BB0\u5F55\u5931\u8D25\uFF1A${describeError3(error)}`,
+                `\u4FDD\u5B58\u51B3\u7B56\u5361\u8BB0\u5F55\u5931\u8D25\uFF1A${describeError2(error)}`,
                 instance.profile.id
               );
             });
           },
-          (message, level = "error") => this.logEvent(level, "items", `\u53D1\u9001\u51B3\u7B56\u5361\u5931\u8D25\uFF1A${describeError3(message)}`, instance.profile.id),
+          (message, level = "error") => this.logEvent(level, "items", `\u53D1\u9001\u51B3\u7B56\u5361\u5931\u8D25\uFF1A${describeError2(message)}`, instance.profile.id),
           () => !stillCurrent()
         );
         if (!stillCurrent()) return;
@@ -154015,7 +154054,7 @@ var FeishuBridgeRuntime = class {
           try {
             await instance.pushedItems.remember([key]);
           } catch (error) {
-            this.logEvent("warn", "items", `\u4FDD\u5B58\u4E8B\u9879\u63A8\u9001\u8BB0\u5F55\u5931\u8D25\uFF1A${describeError3(error)}`, instance.profile.id);
+            this.logEvent("warn", "items", `\u4FDD\u5B58\u4E8B\u9879\u63A8\u9001\u8BB0\u5F55\u5931\u8D25\uFF1A${describeError2(error)}`, instance.profile.id);
           }
           if (!stillCurrent()) return;
         }
@@ -154122,7 +154161,7 @@ var FeishuBridgeRuntime = class {
         this.logEvent(
           "warn",
           "items",
-          `\u505C\u7528\u524D\u8865\u53D1\u6682\u7F13\u51B3\u7B56\u5361\u5931\u8D25\uFF1A${describeError3(error)}`,
+          `\u505C\u7528\u524D\u8865\u53D1\u6682\u7F13\u51B3\u7B56\u5361\u5931\u8D25\uFF1A${describeError2(error)}`,
           instance.profile.id
         );
         continue;
@@ -154171,12 +154210,12 @@ var FeishuBridgeRuntime = class {
             this.logEvent(
               "warn",
               "items",
-              `\u4FDD\u5B58\u51B3\u7B56\u5361\u8BB0\u5F55\u5931\u8D25\uFF1A${describeError3(error)}`,
+              `\u4FDD\u5B58\u51B3\u7B56\u5361\u8BB0\u5F55\u5931\u8D25\uFF1A${describeError2(error)}`,
               instance.profile.id
             );
           });
         },
-        (message, level = "error") => this.logEvent(level, "items", `\u8865\u53D1\u6682\u7F13\u51B3\u7B56\u5361\u5931\u8D25\uFF1A${describeError3(message)}`, instance.profile.id),
+        (message, level = "error") => this.logEvent(level, "items", `\u8865\u53D1\u6682\u7F13\u51B3\u7B56\u5361\u5931\u8D25\uFF1A${describeError2(message)}`, instance.profile.id),
         () => !stillCurrent()
       );
       if (!stillCurrent()) return;
@@ -154185,7 +154224,7 @@ var FeishuBridgeRuntime = class {
         try {
           await instance.pushedItems.remember([key]);
         } catch (error) {
-          this.logEvent("warn", "items", `\u4FDD\u5B58\u4E8B\u9879\u63A8\u9001\u8BB0\u5F55\u5931\u8D25\uFF1A${describeError3(error)}`, instance.profile.id);
+          this.logEvent("warn", "items", `\u4FDD\u5B58\u4E8B\u9879\u63A8\u9001\u8BB0\u5F55\u5931\u8D25\uFF1A${describeError2(error)}`, instance.profile.id);
         }
         if (!stillCurrent()) return;
         this.logEvent("info", "items", "\u505C\u7528\u524D\u5DF2\u8865\u53D1\u6682\u7F13\u7684 Needs you \u51B3\u7B56\u5361\u3002", instance.profile.id);
@@ -154487,7 +154526,7 @@ var FeishuBridgeRuntime = class {
       return { toast: { type: "loading", content: "\u6B63\u5728\u63D0\u4EA4\u7B54\u590D\u2026" } };
     }
     if (outcome.kind === "error") {
-      this.logEvent("error", "items", `\u51B3\u7B56\u5361\u7B54\u590D\u5F02\u5E38\uFF1A${describeError3(outcome.error)}`, instance.profile.id);
+      this.logEvent("error", "items", `\u51B3\u7B56\u5361\u7B54\u590D\u5F02\u5E38\uFF1A${describeError2(outcome.error)}`, instance.profile.id);
       return { toast: { type: "error", content: "\u7B54\u590D\u5931\u8D25\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002" } };
     }
     const result = outcome.result;
@@ -154536,7 +154575,7 @@ var FeishuBridgeRuntime = class {
       void action.then((settled) => {
         if (!this.isCurrentInstance(instance)) return;
         if (settled.kind === "error") {
-          this.logEvent("error", "bridge", `\u505C\u6B62\u4EFB\u52A1\u5F02\u5E38\uFF1A${describeError3(settled.error)}`, instance.profile.id);
+          this.logEvent("error", "bridge", `\u505C\u6B62\u4EFB\u52A1\u5F02\u5E38\uFF1A${describeError2(settled.error)}`, instance.profile.id);
         } else if (!settled.result.ok && settled.result.reason === "forbidden") {
           this.logEvent("warn", "bridge", "\u5DF2\u62D2\u7EDD\u505C\u6B62\u64CD\u4F5C\uFF1A\u64CD\u4F5C\u8005\u65E0\u6743\u505C\u6B62\u8BE5\u4EFB\u52A1\u3002", instance.profile.id);
         }
@@ -154544,7 +154583,7 @@ var FeishuBridgeRuntime = class {
       return { toast: { type: "loading", content: "\u6B63\u5728\u505C\u6B62\u4EFB\u52A1\u2026" } };
     }
     if (outcome.kind === "error") {
-      this.logEvent("error", "bridge", `\u505C\u6B62\u4EFB\u52A1\u5F02\u5E38\uFF1A${describeError3(outcome.error)}`, instance.profile.id);
+      this.logEvent("error", "bridge", `\u505C\u6B62\u4EFB\u52A1\u5F02\u5E38\uFF1A${describeError2(outcome.error)}`, instance.profile.id);
       return { toast: { type: "error", content: "\u505C\u6B62\u5931\u8D25\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002" } };
     }
     if (!outcome.result.ok) {
@@ -154563,7 +154602,7 @@ var FeishuBridgeRuntime = class {
       this.logEvent(
         "error",
         "items",
-        `\u51B3\u7B56\u5361\u540E\u53F0\u7B54\u590D\u5F02\u5E38\uFF1A${describeError3(outcome.error)}`,
+        `\u51B3\u7B56\u5361\u540E\u53F0\u7B54\u590D\u5F02\u5E38\uFF1A${describeError2(outcome.error)}`,
         instance.profile.id
       );
       this.notifyLateCardActionFailure(
@@ -154598,7 +154637,7 @@ var FeishuBridgeRuntime = class {
         this.logEvent(
           "warn",
           "items",
-          `\u53D1\u9001\u51B3\u7B56\u5361\u5931\u8D25\u63D0\u793A\u5931\u8D25\uFF1A${describeError3(error)}`,
+          `\u53D1\u9001\u51B3\u7B56\u5361\u5931\u8D25\u63D0\u793A\u5931\u8D25\uFF1A${describeError2(error)}`,
           instance.profile.id
         );
       });
@@ -154607,7 +154646,7 @@ var FeishuBridgeRuntime = class {
       this.logEvent(
         "warn",
         "items",
-        `\u53D1\u9001\u51B3\u7B56\u5361\u5931\u8D25\u63D0\u793A\u5931\u8D25\uFF1A${describeError3(error)}`,
+        `\u53D1\u9001\u51B3\u7B56\u5361\u5931\u8D25\u63D0\u793A\u5931\u8D25\uFF1A${describeError2(error)}`,
         instance.profile.id
       );
     }
@@ -154713,7 +154752,7 @@ var FeishuBridgeRuntime = class {
         persistError = error;
       }
       if (persistError !== void 0) {
-        this.logEvent("error", "config", `\u4FDD\u5B58\u914D\u7F6E\u5931\u8D25\uFF1A${describeError3(persistError)}`, id);
+        this.logEvent("error", "config", `\u4FDD\u5B58\u914D\u7F6E\u5931\u8D25\uFF1A${describeError2(persistError)}`, id);
         return { ok: false, error: "\u4FDD\u5B58\u914D\u7F6E\u5931\u8D25\uFF0C\u8BF7\u67E5\u770B\u63D2\u4EF6\u65E5\u5FD7\u3002" };
       }
       this.apps = candidate;
@@ -154799,7 +154838,7 @@ var FeishuBridgeRuntime = class {
         persistError = error;
       }
       if (persistError !== void 0) {
-        this.logEvent("error", "config", `\u4FDD\u5B58\u914D\u7F6E\u5931\u8D25\uFF1A${describeError3(persistError)}`, id);
+        this.logEvent("error", "config", `\u4FDD\u5B58\u914D\u7F6E\u5931\u8D25\uFF1A${describeError2(persistError)}`, id);
         return { ok: false, error: "\u4FDD\u5B58\u914D\u7F6E\u5931\u8D25\uFF0C\u8BF7\u67E5\u770B\u63D2\u4EF6\u65E5\u5FD7\u3002" };
       }
       this.apps = candidate;
@@ -154846,7 +154885,7 @@ var FeishuBridgeRuntime = class {
         persistError = error;
       }
       if (persistError !== void 0) {
-        this.logEvent("error", "config", `\u4FDD\u5B58\u914D\u7F6E\u5931\u8D25\uFF1A${describeError3(persistError)}`, target.id);
+        this.logEvent("error", "config", `\u4FDD\u5B58\u914D\u7F6E\u5931\u8D25\uFF1A${describeError2(persistError)}`, target.id);
         return { ok: false, error: "\u4FDD\u5B58\u914D\u7F6E\u5931\u8D25\uFF0C\u8BF7\u67E5\u770B\u63D2\u4EF6\u65E5\u5FD7\u3002" };
       }
       this.apps = candidate;
@@ -154869,7 +154908,7 @@ var FeishuBridgeRuntime = class {
         try {
           instance.bridge?.stop();
         } catch (error) {
-          this.logEvent("error", "bridge", `\u505C\u6B62\u5DF2\u5220\u9664\u5E94\u7528\u7684\u65E7\u8FDE\u63A5\u5931\u8D25\uFF1A${describeError3(error)}`, target.id);
+          this.logEvent("error", "bridge", `\u505C\u6B62\u5DF2\u5220\u9664\u5E94\u7528\u7684\u65E7\u8FDE\u63A5\u5931\u8D25\uFF1A${describeError2(error)}`, target.id);
           runtimeCleanupFailed = true;
         }
         instance.bridge = null;
@@ -154881,7 +154920,7 @@ var FeishuBridgeRuntime = class {
         if (typeof secret === "string" && secret) this.redactedSecrets.delete(secret);
         await this.orca.secrets.delete(secretKeyForProfile(target.id));
       } catch (error) {
-        this.logEvent("error", "secrets", `\u6E05\u9664\u5E94\u7528\u5BC6\u94A5\u5931\u8D25\uFF1A${describeError3(error)}`, target.id);
+        this.logEvent("error", "secrets", `\u6E05\u9664\u5E94\u7528\u5BC6\u94A5\u5931\u8D25\uFF1A${describeError2(error)}`, target.id);
         cleanupFailed = true;
       }
       try {
@@ -154899,7 +154938,7 @@ var FeishuBridgeRuntime = class {
           }
         }
       } catch (error) {
-        this.logEvent("error", "storage", `\u6E05\u7406\u5E94\u7528\u5B58\u50A8\u5931\u8D25\uFF1A${describeError3(error)}`, target.id);
+        this.logEvent("error", "storage", `\u6E05\u7406\u5E94\u7528\u5B58\u50A8\u5931\u8D25\uFF1A${describeError2(error)}`, target.id);
         cleanupFailed = true;
       }
       return { ok: true, instance, cleanupFailed, runtimeCleanupFailed };
@@ -154929,7 +154968,7 @@ var FeishuBridgeRuntime = class {
         this.logEvent(
           "error",
           "bridge",
-          `\u6E05\u7406\u5DF2\u5220\u9664\u5E94\u7528\u7684\u8FD0\u884C\u65F6\u72B6\u6001\u5931\u8D25\uFF1A${describeError3(error)}`,
+          `\u6E05\u7406\u5DF2\u5220\u9664\u5E94\u7528\u7684\u8FD0\u884C\u65F6\u72B6\u6001\u5931\u8D25\uFF1A${describeError2(error)}`,
           deleted.instance.profile.id
         );
         warning ??= "\u5E94\u7528\u5DF2\u5220\u9664\uFF0C\u4F46\u90E8\u5206\u8FDE\u63A5\u6216\u5A92\u4F53\u6E05\u7406\u5931\u8D25\uFF1B\u8BE6\u89C1\u63D2\u4EF6\u65E5\u5FD7\u3002";
@@ -154962,8 +155001,8 @@ var FeishuBridgeRuntime = class {
         this.postStatus();
         return { ok: true, hasSecret: true };
       } catch (error) {
-        this.logEvent("error", "secrets", `\u4FDD\u5B58\u5BC6\u94A5\u5931\u8D25\uFF1A${describeError3(error)}`, profile.id);
-        const message = this.redactSecrets(sanitizeCliText(describeError3(error))) || "\u4FDD\u5B58\u5BC6\u94A5\u5931\u8D25\u3002";
+        this.logEvent("error", "secrets", `\u4FDD\u5B58\u5BC6\u94A5\u5931\u8D25\uFF1A${describeError2(error)}`, profile.id);
+        const message = this.redactSecrets(sanitizeCliText(describeError2(error))) || "\u4FDD\u5B58\u5BC6\u94A5\u5931\u8D25\u3002";
         return { ok: false, error: message };
       }
     });
@@ -154982,7 +155021,7 @@ var FeishuBridgeRuntime = class {
         if (instance) instance.hasSecret = false;
         return { ok: true, instance };
       } catch (error) {
-        this.logEvent("error", "secrets", `\u6E05\u9664\u5BC6\u94A5\u5931\u8D25\uFF1A${describeError3(error)}`, profile.id);
+        this.logEvent("error", "secrets", `\u6E05\u9664\u5BC6\u94A5\u5931\u8D25\uFF1A${describeError2(error)}`, profile.id);
         return { ok: false, error: "\u6E05\u9664\u5BC6\u94A5\u5931\u8D25\u3002" };
       }
     });
@@ -154994,7 +155033,7 @@ var FeishuBridgeRuntime = class {
         this.logEvent(
           "error",
           "bridge",
-          `\u65AD\u5F00\u5DF2\u6E05\u9664\u5BC6\u94A5\u7684\u5E94\u7528\u5931\u8D25\uFF1A${describeError3(error)}`,
+          `\u65AD\u5F00\u5DF2\u6E05\u9664\u5BC6\u94A5\u7684\u5E94\u7528\u5931\u8D25\uFF1A${describeError2(error)}`,
           cleared.instance.profile.id
         );
       }
@@ -155063,7 +155102,7 @@ var FeishuBridgeRuntime = class {
         await this.orca.secrets.set(key, result.appSecret);
       } catch (error) {
         throw new Error(
-          this.redactSecrets(sanitizeCliText(describeError3(error))) || "\u4FDD\u5B58 App Secret \u5931\u8D25\uFF0C\u8BF7\u91CD\u8BD5\u3002"
+          this.redactSecrets(sanitizeCliText(describeError2(error))) || "\u4FDD\u5B58 App Secret \u5931\u8D25\uFF0C\u8BF7\u91CD\u8BD5\u3002"
         );
       }
       try {
@@ -155078,7 +155117,7 @@ var FeishuBridgeRuntime = class {
         } catch {
         }
         throw new Error(
-          this.redactSecrets(sanitizeCliText(describeError3(error))) || "\u4FDD\u5B58\u914D\u7F6E\u5931\u8D25\uFF0C\u8BF7\u67E5\u770B\u63D2\u4EF6\u65E5\u5FD7\u3002"
+          this.redactSecrets(sanitizeCliText(describeError2(error))) || "\u4FDD\u5B58\u914D\u7F6E\u5931\u8D25\uFF0C\u8BF7\u67E5\u770B\u63D2\u4EF6\u65E5\u5FD7\u3002"
         );
       }
       this.apps = candidate;
@@ -155122,7 +155161,7 @@ var FeishuBridgeRuntime = class {
         }))
       };
     } catch (error) {
-      return { bots: [], error: sanitizeCliText(describeError3(error)) };
+      return { bots: [], error: sanitizeCliText(describeError2(error)) };
     }
   }
   /**
@@ -155192,7 +155231,7 @@ var FeishuBridgeRuntime = class {
       }
       return { ok: true, chats: Array.isArray(chats) ? chats : [] };
     } catch (error) {
-      const detail = this.redactSecrets(describeError3(error));
+      const detail = this.redactSecrets(describeError2(error));
       return {
         ok: false,
         error: `\u65E0\u6CD5\u8BFB\u53D6 Bot\u300C${sanitizeCliText(bot)}\u300D\u7684 Orca \u4F1A\u8BDD\u5217\u8868\uFF1A${detail || "\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002"}`
@@ -155380,7 +155419,7 @@ var FeishuBridgeRuntime = class {
         instance.bridge?.forgetStickyKey(mappingKey2);
       }
     } catch (error) {
-      this.logEvent("error", "mapping", `\u6539\u7ED1\u4F1A\u8BDD\u5931\u8D25\uFF1A${describeError3(error)}`, instance.profile.id);
+      this.logEvent("error", "mapping", `\u6539\u7ED1\u4F1A\u8BDD\u5931\u8D25\uFF1A${describeError2(error)}`, instance.profile.id);
       return { ok: false, error: "\u4FDD\u5B58\u4F1A\u8BDD\u7ED1\u5B9A\u5931\u8D25\uFF0C\u65E7\u7ED1\u5B9A\u5DF2\u4FDD\u7559\u3002" };
     } finally {
       lease.release();
@@ -155434,7 +155473,7 @@ var FeishuBridgeRuntime = class {
       void this.syncActiveBindings(instance);
       return { ok: true };
     } catch (error) {
-      this.logEvent("error", "mapping", `\u91CD\u7F6E\u4F1A\u8BDD\u7ED1\u5B9A\u5931\u8D25\uFF1A${describeError3(error)}`, instance.profile.id);
+      this.logEvent("error", "mapping", `\u91CD\u7F6E\u4F1A\u8BDD\u7ED1\u5B9A\u5931\u8D25\uFF1A${describeError2(error)}`, instance.profile.id);
       return { ok: false, error: "\u4FDD\u5B58\u4F1A\u8BDD\u7ED1\u5B9A\u5931\u8D25\uFF0C\u65E7\u7ED1\u5B9A\u5DF2\u4FDD\u7559\u3002" };
     } finally {
       lease.release();
@@ -155452,7 +155491,7 @@ var FeishuBridgeRuntime = class {
       this.logEvent(
         "warn",
         "mapping",
-        `\u6E05\u7406\u4F1A\u8BDD\u5F85\u6062\u590D\u4EFB\u52A1\u5931\u8D25\uFF1A${describeError3(error)}`,
+        `\u6E05\u7406\u4F1A\u8BDD\u5F85\u6062\u590D\u4EFB\u52A1\u5931\u8D25\uFF1A${describeError2(error)}`,
         instance.profile.id
       );
     }
@@ -155500,9 +155539,9 @@ var FeishuBridgeRuntime = class {
       return "\u53D1\u9001\u6D88\u606F\u5931\u8D25\uFF1A\u8BF7\u6C42\u8FC7\u4E8E\u9891\u7E41\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002";
     }
     if (code === "not_connected" || code === "send_timeout") {
-      return "\u53D1\u9001\u6D88\u606F\u5931\u8D25\uFF1A\u7F51\u7EDC\u6216\u957F\u8FDE\u63A5\u6682\u65F6\u4E0D\u53EF\u7528\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002";
+      return "\u53D1\u9001\u6D88\u606F\u5931\u8D25\uFF1A\u7F51\u7EDC\u6216\u957F\u8FDE\u63A5\u6682\u65F6\u4E0D\u53EF\u7528\uFF0C\u6D88\u606F\u53EF\u80FD\u5DF2\u53D1\u9001\uFF0C\u8BF7\u5148\u6838\u5BF9\u76EE\u6807\u4F1A\u8BDD\u3002";
     }
-    return "\u53D1\u9001\u6D88\u606F\u5931\u8D25\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002";
+    return "\u53D1\u9001\u6D88\u606F\u5931\u8D25\uFF1A\u6D88\u606F\u53EF\u80FD\u5DF2\u53D1\u9001\uFF0C\u8BF7\u5148\u6838\u5BF9\u76EE\u6807\u4F1A\u8BDD\u3002";
   }
   /**
    * Uses the bound app's reply mode. Deduplicate the entire request, including
@@ -155573,7 +155612,11 @@ var FeishuBridgeRuntime = class {
               }
             }
           },
-          { isStopped: () => disconnected() || failure !== void 0 }
+          {
+            isStopped: () => disconnected() || failure !== void 0,
+            retryThreadFormatError: true,
+            log: (message, level) => this.logEvent(level ?? "warn", "mapping", message, instance.profile.id)
+          }
         );
         const delivered = await delivery.sendReply(chatId, cleaned, {
           mode: instance.profile.replyCardMode,
@@ -155598,6 +155641,7 @@ var FeishuBridgeRuntime = class {
         );
         result = {
           ok: false,
+          partial: sent > 0,
           error: sent > 0 ? "\u4EC5\u90E8\u5206\u6D88\u606F\u5DF2\u53D1\u9001\uFF0C\u8BF7\u5148\u68C0\u67E5\u76EE\u6807\u4F1A\u8BDD\uFF0C\u518D\u8865\u53D1\u7F3A\u5931\u5185\u5BB9\u3002" : this.describePanelSendError(error)
         };
         return result;
@@ -155762,7 +155806,7 @@ var FeishuBridgeRuntime = class {
       try {
         await this.flushPresenceHolds(instance);
       } catch (error) {
-        this.logEvent("warn", "items", `\u8FDE\u63A5\u5207\u6362\u524D\u8865\u53D1\u6682\u7F13\u51B3\u7B56\u5361\u5931\u8D25\uFF1A${describeError3(error)}`, instance.profile.id);
+        this.logEvent("warn", "items", `\u8FDE\u63A5\u5207\u6362\u524D\u8865\u53D1\u6682\u7F13\u51B3\u7B56\u5361\u5931\u8D25\uFF1A${describeError2(error)}`, instance.profile.id);
       }
       this.selfCheck.clear(instance.profile.id);
       instance.bridge?.stop();
@@ -155780,7 +155824,7 @@ var FeishuBridgeRuntime = class {
         secret = await this.orca.secrets.get(secretKeyForProfile(profile.id)) ?? "";
         if (secret) this.redactedSecrets.add(secret);
       } catch (error) {
-        this.logEvent("error", "secrets", `\u8BFB\u53D6\u5BC6\u94A5\u5931\u8D25\uFF1A${describeError3(error)}`, profile.id);
+        this.logEvent("error", "secrets", `\u8BFB\u53D6\u5BC6\u94A5\u5931\u8D25\uFF1A${describeError2(error)}`, profile.id);
         return this.connectFailed(instance, "\u65E0\u6CD5\u8BFB\u53D6\u5DF2\u4FDD\u5B58\u7684 App Secret\u3002");
       }
       if (!this.isCurrentInstance(instance)) {
@@ -155792,7 +155836,7 @@ var FeishuBridgeRuntime = class {
       try {
         cli = this.cli;
       } catch (error) {
-        return this.connectFailed(instance, describeError3(error));
+        return this.connectFailed(instance, describeError2(error));
       }
       let channel = null;
       try {
@@ -155853,7 +155897,7 @@ var FeishuBridgeRuntime = class {
           return { ok: false, error: "\u5E94\u7528\u5DF2\u5220\u9664\uFF0C\u8FDE\u63A5\u5DF2\u53D6\u6D88\u3002" };
         }
         if (channel) await this.closeLateChannel(instance, channel);
-        return this.connectFailed(instance, describeError3(error));
+        return this.connectFailed(instance, describeError2(error));
       }
       if (!this.isCurrentInstance(instance)) {
         await this.closeLateChannel(instance, channel);
@@ -156073,12 +156117,12 @@ var FeishuBridgeRuntime = class {
       try {
         await this.flushPresenceHolds(instance);
       } catch (error) {
-        this.logEvent("warn", "items", `\u65AD\u5F00\u524D\u8865\u53D1\u6682\u7F13\u51B3\u7B56\u5361\u5931\u8D25\uFF1A${describeError3(error)}`, instance.profile.id);
+        this.logEvent("warn", "items", `\u65AD\u5F00\u524D\u8865\u53D1\u6682\u7F13\u51B3\u7B56\u5361\u5931\u8D25\uFF1A${describeError2(error)}`, instance.profile.id);
       }
       try {
         instance.bridge?.stop();
       } catch (error) {
-        this.logEvent("error", "bridge", `\u505C\u6B62 Bridge \u5931\u8D25\uFF1A${describeError3(error)}`, instance.profile.id);
+        this.logEvent("error", "bridge", `\u505C\u6B62 Bridge \u5931\u8D25\uFF1A${describeError2(error)}`, instance.profile.id);
         failure ??= "\u505C\u6B62 Bridge \u5931\u8D25\u3002";
       }
       instance.bridge = null;
@@ -156112,7 +156156,7 @@ var FeishuBridgeRuntime = class {
     try {
       await channel.disconnect();
     } catch (error) {
-      const message = this.redactSecrets(sanitizeCliText(describeError3(error))) || "\u65AD\u5F00\u8FDE\u63A5\u5931\u8D25\u3002";
+      const message = this.redactSecrets(sanitizeCliText(describeError2(error))) || "\u65AD\u5F00\u8FDE\u63A5\u5931\u8D25\u3002";
       this.logEvent("error", "bridge", `\u65AD\u5F00\u8FDF\u5230\u7684\u8FDE\u63A5\u5931\u8D25\uFF1A${message}`, instance.profile.id);
       instance.cleanupFailure ??= message;
     }
@@ -156127,8 +156171,8 @@ var FeishuBridgeRuntime = class {
       await channel.disconnect();
       return null;
     } catch (error) {
-      this.logEvent("error", "bridge", `\u65AD\u5F00\u8FDE\u63A5\u5931\u8D25\uFF1A${describeError3(error)}`, instance.profile.id);
-      return this.redactSecrets(sanitizeCliText(describeError3(error))) || "\u65AD\u5F00\u8FDE\u63A5\u5931\u8D25\u3002";
+      this.logEvent("error", "bridge", `\u65AD\u5F00\u8FDE\u63A5\u5931\u8D25\uFF1A${describeError2(error)}`, instance.profile.id);
+      return this.redactSecrets(sanitizeCliText(describeError2(error))) || "\u65AD\u5F00\u8FDE\u63A5\u5931\u8D25\u3002";
     }
   }
   connectFailed(instance, error) {
@@ -156190,7 +156234,7 @@ var FeishuBridgeRuntime = class {
         this.logEvent(
           "warn",
           "bridge",
-          `\u5904\u7406\u6D88\u606F\u64A4\u56DE\u5931\u8D25\uFF1A${describeError3(error)}`,
+          `\u5904\u7406\u6D88\u606F\u64A4\u56DE\u5931\u8D25\uFF1A${describeError2(error)}`,
           instance.profile.id
         );
       });
@@ -156198,7 +156242,7 @@ var FeishuBridgeRuntime = class {
       this.logEvent(
         "warn",
         "bridge",
-        `\u5904\u7406\u6D88\u606F\u64A4\u56DE\u5F02\u5E38\uFF1A${describeError3(error)}`,
+        `\u5904\u7406\u6D88\u606F\u64A4\u56DE\u5F02\u5E38\uFF1A${describeError2(error)}`,
         instance.profile.id
       );
     }
@@ -156260,7 +156304,7 @@ var FeishuBridgeRuntime = class {
         this.logDrop(decision.reason, instance.profile.id);
       }
     })().catch(
-      (error) => this.logEvent("error", "bridge", `\u6D88\u606F\u5904\u7406\u5F02\u5E38\uFF1A${describeError3(error)}`, instance.profile.id)
+      (error) => this.logEvent("error", "bridge", `\u6D88\u606F\u5904\u7406\u5F02\u5E38\uFF1A${describeError2(error)}`, instance.profile.id)
     );
   }
   rememberChatName(instance, chatId, name) {
@@ -156392,7 +156436,7 @@ var FeishuBridgeRuntime = class {
     try {
       await channel.send(target, { card: probe.card });
     } catch (error) {
-      const message = this.redactSecrets(sanitizeCliText(describeError3(error), 120)) || "\u81EA\u68C0\u6D88\u606F\u53D1\u9001\u5931\u8D25\u3002";
+      const message = this.redactSecrets(sanitizeCliText(describeError2(error), 120)) || "\u81EA\u68C0\u6D88\u606F\u53D1\u9001\u5931\u8D25\u3002";
       if (this.isCurrentInstance(instance)) {
         this.selfCheck.fail(probe.probeId, message);
         this.postStatus();
@@ -156490,7 +156534,7 @@ var FeishuBridgeRuntime = class {
           persistError = error;
         }
         if (persistError !== void 0) {
-          this.logEvent("error", "pairing", `\u4FDD\u5B58\u914D\u5BF9\u7ED3\u679C\u5931\u8D25\uFF1A${describeError3(persistError)}`, current.id);
+          this.logEvent("error", "pairing", `\u4FDD\u5B58\u914D\u5BF9\u7ED3\u679C\u5931\u8D25\uFF1A${describeError2(persistError)}`, current.id);
           return { kind: "failed" };
         }
         this.apps = candidate;
@@ -156547,7 +156591,7 @@ var FeishuBridgeRuntime = class {
         filename: `feishu-bridge-backup-${date}.json`
       };
     } catch (error) {
-      return { ok: false, error: sanitizeCliText(describeError3(error)) || "\u5BFC\u51FA\u914D\u7F6E\u5931\u8D25\u3002" };
+      return { ok: false, error: sanitizeCliText(describeError2(error)) || "\u5BFC\u51FA\u914D\u7F6E\u5931\u8D25\u3002" };
     }
   }
   async importBackupRpc(input) {
@@ -156586,7 +156630,7 @@ var FeishuBridgeRuntime = class {
       } catch (error) {
         return {
           ok: false,
-          error: sanitizeCliText(describeError3(error)) || "\u4FDD\u5B58\u914D\u7F6E\u5931\u8D25\u3002"
+          error: sanitizeCliText(describeError2(error)) || "\u4FDD\u5B58\u914D\u7F6E\u5931\u8D25\u3002"
         };
       }
       this.apps = merged.apps;

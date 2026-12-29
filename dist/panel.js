@@ -1416,6 +1416,23 @@ ${value}` : value;
       return false;
     }
   }
+  function directSendSignature(binding, draft) {
+    return [
+      binding.key,
+      binding.chatId,
+      binding.threadKey ?? "",
+      binding.orcaChatId,
+      binding.botName ?? "",
+      draft
+    ].join("\0");
+  }
+  function resolveDirectSendRequest(previous, signature, generate) {
+    if (previous && previous.requestId !== "" && previous.signature === signature) return previous;
+    return { requestId: generate(), signature };
+  }
+  function directSendBlockedByPartial(state, signature) {
+    return state?.partial === true && state.requestSignature === signature;
+  }
 
   // src/panel/api.ts
   var NO_FRAME_MESSAGE = "\u8FD9\u4E2A\u9762\u677F\u9700\u8981\u5728 Orca \u684C\u9762\u5E94\u7528\u4E2D\u6253\u5F00\uFF1A\u5F53\u524D\u73AF\u5883\u6CA1\u6709 window.orca\uFF0C\u65E0\u6CD5\u8FDE\u63A5\u63D2\u4EF6 worker\u3002";
@@ -2270,6 +2287,7 @@ ${value}` : value;
       bindingSendSuccess: "\u6D88\u606F\u5DF2\u53D1\u9001\u3002",
       bindingSendFailed: "\u53D1\u9001\u5931\u8D25\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002",
       bindingSendTooLong: "\u6D88\u606F\u5185\u5BB9\u4E0D\u80FD\u8D85\u8FC7 {max} \u4E2A\u5B57\u7B26\u3002",
+      bindingSendPartialHint: "\u4EC5\u90E8\u5206\u6D88\u606F\u5DF2\u53D1\u9001\u3002\u8BF7\u5148\u6838\u5BF9\u76EE\u6807\u4F1A\u8BDD\uFF0C\u4FEE\u6539\u5185\u5BB9\u540E\u518D\u53D1\u9001\u3002",
       bindingSendShortcut: "Ctrl/Cmd+Enter \u53D1\u9001",
       rebindTitle: "\u6539\u7ED1\u5230\u5DF2\u6709 Orca \u4F1A\u8BDD",
       rebindHint: "\u9009\u62E9\u540C\u4E00 Bot \u4E0B\u6253\u5F00\u4E14\u672A\u88AB\u5176\u5B83\u7ED1\u5B9A\u5360\u7528\u7684 Orca \u4F1A\u8BDD\uFF1A",
@@ -2920,6 +2938,7 @@ ${value}` : value;
       bindingSendSuccess: "Message sent.",
       bindingSendFailed: "Could not send message; try again.",
       bindingSendTooLong: "Message cannot exceed {max} characters.",
+      bindingSendPartialHint: "Only part of the message was sent. Check the target chat first, then edit the message before sending again.",
       bindingSendShortcut: "Ctrl/Cmd+Enter to send",
       rebindTitle: "Rebind to an Existing Orca Chat",
       rebindHint: "Pick an open Orca chat under the same Bot that is not occupied by another binding:",
@@ -6180,6 +6199,9 @@ ${value}` : value;
       const raw = sendDrafts[key] ?? "";
       const text = raw.trim();
       if (!text) return;
+      const signature = directSendSignature(session, raw);
+      const previousState = sendStates[key];
+      if (directSendBlockedByPartial(previousState, signature)) return;
       if (text.length > MAX_DIRECT_SEND_LENGTH) {
         setSendStates((current) => ({
           ...current,
@@ -6190,7 +6212,9 @@ ${value}` : value;
         }));
         return;
       }
-      if (sendStates[key]?.sending) return;
+      if (previousState?.sending) return;
+      const previousRequest = previousState?.requestId && previousState.requestSignature ? { requestId: previousState.requestId, signature: previousState.requestSignature } : void 0;
+      const requestState = resolveDirectSendRequest(previousRequest, signature, newClientRequestId);
       let keyGate = sendGates.get(key);
       if (!keyGate) {
         keyGate = new RequestGeneration();
@@ -6199,19 +6223,32 @@ ${value}` : value;
       const stamp = { mounted: mountedRef.current, profileId: config.id };
       const seq = startSessionRequest(keyGate, stamp, currentView());
       if (seq === null) return;
-      setSendStates((current) => ({ ...current, [key]: { sending: true } }));
+      setSendStates((current) => ({
+        ...current,
+        [key]: {
+          sending: true,
+          requestId: requestState.requestId,
+          requestSignature: requestState.signature
+        }
+      }));
       try {
         const result = await request("mapping.send", {
           ...config.id ? { profileId: config.id } : {},
           key,
           text,
-          clientRequestId: newClientRequestId()
+          clientRequestId: requestState.requestId
         });
         if (!sessionResponseIsCurrent(keyGate, seq, stamp, currentView())) return;
         if (!result.ok) {
           setSendStates((current) => ({
             ...current,
-            [key]: { sending: false, error: result.error ?? tr("bindingSendFailed") }
+            [key]: {
+              sending: false,
+              error: result.error ?? tr("bindingSendFailed"),
+              partial: result.partial === true,
+              requestId: requestState.requestId,
+              requestSignature: requestState.signature
+            }
           }));
           return;
         }
@@ -6222,7 +6259,12 @@ ${value}` : value;
         if (!sessionResponseIsCurrent(keyGate, seq, stamp, currentView())) return;
         setSendStates((current) => ({
           ...current,
-          [key]: { sending: false, error: describeError(failure, tr("bindingSendFailed")) }
+          [key]: {
+            sending: false,
+            error: describeError(failure, tr("bindingSendFailed")),
+            requestId: requestState.requestId,
+            requestSignature: requestState.signature
+          }
         }));
       }
     };
@@ -6278,6 +6320,10 @@ ${value}` : value;
           const draftText = sendDrafts[session.key] ?? "";
           const sendState = sendStates[session.key];
           const sending = sendState?.sending === true;
+          const sendBlocked = directSendBlockedByPartial(
+            sendState,
+            directSendSignature(session, draftText)
+          );
           return /* @__PURE__ */ u3("article", { class: "binding-card", children: [
             /* @__PURE__ */ u3("div", { class: "binding-head", children: [
               /* @__PURE__ */ u3("div", { class: "binding-source", children: [
@@ -6380,7 +6426,7 @@ ${value}` : value;
                   onInput: (event) => {
                     const value = event.currentTarget.value;
                     setSendDrafts((current) => ({ ...current, [session.key]: value }));
-                    if (sendState?.sent || sendState?.error) {
+                    if (value !== draftText && (sendState?.sent || sendState?.error || sendState?.partial)) {
                       setSendStates((current) => ({
                         ...current,
                         [session.key]: { sending: false }
@@ -6390,7 +6436,7 @@ ${value}` : value;
                   onKeyDown: (event) => {
                     if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
                       event.preventDefault();
-                      void sendDirectMessage(session);
+                      if (!sendBlocked) void sendDirectMessage(session);
                     }
                   }
                 }
@@ -6419,7 +6465,7 @@ ${value}` : value;
                     {
                       type: "button",
                       class: "btn btn-primary btn-sm",
-                      disabled: !isConnected || sending || props.busyAny || draftText.trim() === "",
+                      disabled: !isConnected || sending || props.busyAny || sendBlocked || draftText.trim() === "",
                       onClick: () => void sendDirectMessage(session),
                       children: sending ? tr("bindingSending") : tr("bindingSendSubmit")
                     }
@@ -6427,6 +6473,7 @@ ${value}` : value;
                 ] })
               ] }),
               sendState?.error ? /* @__PURE__ */ u3(Alert, { tone: "danger", children: sendState.error }) : null,
+              sendBlocked ? /* @__PURE__ */ u3(Alert, { tone: "warning", children: tr("bindingSendPartialHint") }) : null,
               sendState?.sent ? /* @__PURE__ */ u3("div", { class: "binding-send-ok", role: "status", children: tr("bindingSendSuccess") }) : null
             ] }) : null,
             session.busy ? /* @__PURE__ */ u3("p", { class: "field-hint", children: tr("bindingBusyHint") }) : null
