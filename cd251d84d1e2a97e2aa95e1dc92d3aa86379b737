@@ -1,0 +1,52 @@
+test/worker.test.ts
+  s_4b808c35ba869a::t_e6858751f2d08e 1767-1804
+src/main.ts
+  s_4b808c35ba869a::t_58df685bf2241e 39,51,246,1550,1770,2075-2097
+  s_4b808c35ba869a::t_61fde724db0ead 2206
+src/item-routing.ts
+  s_4b808c35ba869a::t_878742e73b7e28 1-5,7,9-11,15-45,47-63
+  s_4b808c35ba869a::t_58df685bf2241e 6,8,12-14,46
+src/decision-card.ts
+  s_4b808c35ba869a::t_1ae8b85bdb66fa 470-483,495,498,518-524,526-527,533,543,547-548,562
+  s_4b808c35ba869a::t_60e6ae0dd4eac5 5,25-26,126-127,538,540
+  s_4b808c35ba869a::t_58df685bf2241e 31-32,82-84,96,229
+test/items.test.ts
+  s_4b808c35ba869a::t_be76e73b114243 322-343,368-382
+  s_4b808c35ba869a::t_b396dd8276921e 344-367
+test/decision-card.test.ts
+  s_4b808c35ba869a::t_be76e73b114243 32-34,111-121
+  s_66d267fc7a1bb8::t_91d1bf77998430 122-123
+src/items.ts
+  s_4b808c35ba869a::t_f1721a041bbef5 766
+  s_4b808c35ba869a::t_878742e73b7e28 698,758-761,763,780-782,799,814,833
+  s_4b808c35ba869a::t_63aae0e3316201 617-618,620-624,707,770,794
+  s_4b808c35ba869a::t_afda40049b1037 20,619,748
+README.en.md
+  s_4b808c35ba869a::t_121f4669d64370 15,132-138,218
+README.md
+  s_4b808c35ba869a::t_44ee9cf2fc6db1 15,287,325,327-329,596,611
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.57-trip",
+  "base_commit_sha": "cd251d84d1e2a97e2aa95e1dc92d3aa86379b737",
+  "prompts": {},
+  "sessions": {
+    "s_4b808c35ba869a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2bb5e-05f3-7e90-a447-aa6f1c34cfc1",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "YuZeZhang <104606532+YuZeZhang@users.noreply.github.com>"
+    },
+    "s_66d267fc7a1bb8": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c06c-f08b-7d31-b888-8de33cb05ab1",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "YuZeZhang <104606532+YuZeZhang@users.noreply.github.com>"
+    }
+  }
+}
