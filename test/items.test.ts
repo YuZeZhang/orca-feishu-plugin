@@ -319,6 +319,67 @@ test('a closed item or an empty answer is refused', async () => {
   assert.equal(open.handoffs.length, 0)
 })
 
+test('a group answer goes to the same bot for a scoped relay, never straight to its group seat', async () => {
+  const chat = { id: 'bot-group-member-seat' }
+  const ctx = service(async () => detail({ chat, title: 'Private group title' }))
+  const result = await ctx.svc.answerByOption({
+    itemNumber: 42, optionIndex: 0, askEventId: 'e9', cardMessageId: 'om_42'
+  })
+  assert.equal(result.ok, true)
+  assert.match(result.message, /已转交/)
+  const [handoff] = ctx.handoffs
+  assert.equal(handoff!.chat, 'new')
+  assert.equal(handoff!.bot, 'bot-1')
+  assert.match(handoff!.body, /--to bot:bot-1 --item 42 --type handoff/)
+  assert.match(handoff!.body, /bot-group-member-seat/)
+  assert.match(handoff!.body, /e9/)
+  assert.match(handoff!.body, /Ship now/)
+  assert.doesNotMatch(handoff!.body, /Private group title|Ship it\?/)
+  assert.match(JSON.stringify(ctx.updates[0]!.card), /已转交/)
+  assert.doesNotMatch(JSON.stringify(ctx.updates[0]!.card), /已回复|完成答复/)
+  assert.equal((await ctx.svc.answerByNumber(42, '2')).ok, false)
+  assert.equal(ctx.handoffs.length, 1)
+})
+
+test('a quoted group card only relays to its original owner and seat', async () => {
+  const registry = new DecisionCardRegistry()
+  const chat = { id: 'bot-group-member-original' }
+  await registry.remember('om_group', {
+    itemNumber: 42, botId: 'bot-1', botName: BOT, chatId: chat.id,
+    askEventId: 'e9', title: 'T', createdAt: 1
+  })
+  for (const changed of [
+    { chat: { id: 'bot-group-member-different' } },
+    { chat, owner: { name: BOT, botId: 'bot-2' } },
+    { chat: null }
+  ]) {
+    const ctx = service(async () => detail(changed), { registry })
+    assert.equal((await ctx.svc.answerFromCard('om_group', 'reply')).ok, false)
+    assert.equal(ctx.handoffs.length, 0)
+    assert.equal(ctx.updates.length, 0)
+  }
+  const ctx = service(async () => detail({ chat }), { registry })
+  assert.equal((await ctx.svc.answerFromCard('om_group', 'reply')).ok, true)
+  assert.equal(ctx.handoffs.length, 1)
+  assert.match(ctx.handoffs[0]!.body, /"answer":"reply"/)
+  assert.match(JSON.stringify(ctx.updates[0]!.card), /已转交/)
+})
+
+test('group relays reject unsafe identifiers, and failed sends allow a retry', async () => {
+  const chat = { id: 'bot-group-member-seat' }
+  const invalid = service(async () => detail({ chat, owner: { name: BOT, botId: 'bad --to other' } }))
+  assert.equal((await invalid.svc.answerByNumber(42, 'yes')).ok, false)
+  assert.equal(invalid.handoffs.length, 0)
+  let attempts = 0
+  const ctx = service(async () => detail({ chat }), {
+    sendHandoff: async () => { if (++attempts === 1) throw new Error('offline') }
+  })
+  assert.equal((await ctx.svc.answerByNumber(42, 'yes')).ok, false)
+  assert.equal(ctx.updates.length, 0)
+  assert.equal((await ctx.svc.answerByNumber(42, 'yes')).ok, true)
+  assert.equal(attempts, 2)
+})
+
 test('a numeric answer maps to the option label, other text is sent verbatim', async () => {
   const ctx = service(async () => detail())
   const mapped = await ctx.svc.answerByNumber(42, '1')

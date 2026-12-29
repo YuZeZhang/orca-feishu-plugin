@@ -36,6 +36,7 @@ import {
   type IncomingMessage
 } from './bridge'
 import { createOrcaCli, sanitizeCliText, type BotInfo, type OrcaCli } from './cli'
+import { itemLink, openItemLink } from './item-routing'
 import {
   buildDecisionCard,
   DecisionCardRegistry,
@@ -47,6 +48,7 @@ import {
   configuredBots,
   explicitDmTargets,
   isExplicitDmTarget,
+  matchesConfiguredBot,
   isNeedsYou,
   itemPushKey,
   itemSnapshotKey,
@@ -241,6 +243,7 @@ export function resetQrRuntimeOverrides(): void {
  * one item scan without a network or a real `orca` binary.
  */
 interface RuntimeOverrides {
+  openItemLink?: typeof openItemLink
   channelFactory?: (options: Parameters<typeof createLarkChannel>[0]) => LarkChannel
   cli?: () => OrcaCli
   /** Test-only Bridge options (for deterministic reply timeouts/async polls). */
@@ -1544,6 +1547,7 @@ class FeishuBridgeRuntime {
         })
         const record: Omit<TrackedDecisionCard, 'createdAt'> = {
           itemNumber: detail.item.number,
+          botId: detail.item.owner?.botId,
           botName,
           chatId: detail.item.chat?.id || '',
           askEventId: ask.askEventId,
@@ -1763,6 +1767,7 @@ class FeishuBridgeRuntime {
       })
       const record: Omit<TrackedDecisionCard, 'createdAt'> = {
         itemNumber: detail.item.number,
+        botId: detail.item.owner?.botId,
         botName,
         chatId: detail.item.chat?.id || '',
         askEventId: ask.askEventId,
@@ -2067,6 +2072,29 @@ class FeishuBridgeRuntime {
     }
 
     const messageId = event?.messageId
+    // Navigation is not an answer. Only a card sent by this instance can
+    // request it, and its local record supplies the entire destination.
+    if (stopValue?.kind === 'orca_item_open') {
+      if (!config.itemCardsEnabled || !isExplicitDmTarget(config.dmAllowlist, operatorOpenId)) {
+        return { toast: { type: 'error', content: '无权打开此事项。' } }
+      }
+      const card = messageId && instance.decisionCards.get(messageId)
+      if (!card || stopValue.profileId !== config.id ||
+          card.itemNumber !== stopValue.itemNumber || card.askEventId !== stopValue.askEventId ||
+          !matchesConfiguredBot(configuredBots(config), card.botName)) {
+        return { toast: { type: 'error', content: '卡片已失效或与应用不匹配。' } }
+      }
+      const link = itemLink(card.botId, card.itemNumber)
+      if (link) {
+        try {
+          await (runtimeOverrides.openItemLink ?? openItemLink)(link)
+          return { toast: { type: 'success', content: '正在桥接电脑上打开 Orca。' } }
+        } catch {
+          this.logEvent('warn', 'items', `无法打开 Orca 事项 #${card.itemNumber}`, config.id)
+        }
+      }
+      return { toast: { type: 'error', content: `请在 Orca → Bots → Items 搜索 #${card.itemNumber}。` } }
+    }
     let answerByMessageId: string | null = null
     let runAnswer: ((defer: () => boolean) => Promise<ItemAnswerResult>) | null = null
 
@@ -2175,7 +2203,7 @@ class FeishuBridgeRuntime {
       this.logEvent('warn', 'items', `决策卡答复失败：${result.message}`, instance.profile.id)
       return { toast: { type: 'error', content: result.message } }
     }
-    // Returning the green card raw turns the clicked card in place immediately;
+    // Returning the raw receipt updates the clicked card in place immediately;
     // the same answer's updates to other owner DMs are ordinary API updates.
     return {
       toast: { type: 'success', content: result.message },

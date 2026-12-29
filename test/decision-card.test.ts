@@ -29,7 +29,9 @@ function cardHeader(card: object): { template: string; title: { content: string 
 }
 
 function buttons(card: object): Element[] {
-  return bodyElements(card).filter((element) => element.tag === 'button')
+  return bodyElements(card).filter((element) =>
+    element.tag === 'button' && element.behaviors?.[0]?.value.kind !== 'orca_item_open'
+  )
 }
 
 function allText(card: object): string {
@@ -104,6 +106,19 @@ test('long or multi-line context folds into a collapsed panel', () => {
     bodyElements(lines).some((element) => element.tag === 'collapsible_panel'),
     true
   )
+})
+
+test('all pending cards offer a separate local open action with no URL or answer', () => {
+  for (const patch of [{}, { options: [] }, { multiSelect: true }]) {
+    const card = buildDecisionCard(input(patch))
+    const opens = bodyElements(card).filter((el) => el.text?.content === '在 Orca 中打开')
+    assert.equal(opens.length, 1)
+    assert.deepEqual(opens[0]!.behaviors, [{
+      type: 'callback',
+      value: { kind: 'orca_item_open', itemNumber: 7, askEventId: 'e9', profileId: 'default' }
+    }])
+    assert.doesNotMatch(JSON.stringify(opens), /orca:\/\/|optionIndex|Ship it/)
+  }
 })
 
 test('options render as direct buttons with the recommended one primary', () => {

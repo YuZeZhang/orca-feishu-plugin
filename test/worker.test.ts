@@ -1764,6 +1764,44 @@ test('chats.list needs a connection and returns a sorted, deduped id/name list',
   }
 })
 
+test('opening a decision only uses the tracked local owner and does not consume its reply', async () => {
+  const channel = fakeChannel([])
+  const cli = fakeCli({
+    uid: 'u1', number: 42, owner: { name: 'TestBot', botId: 'owner-1' },
+    title: 'Question', status: 'needs_you', chat: { id: 'bot-group-member-abc' },
+    question: null, version: 4, lastEventId: 'evt-1', updatedAt: 1
+  })
+  const opened: string[] = []
+  const { worker } = await connectedWorker({
+    channel, cli, overrides: { openItemLink: async (url: string) => { opened.push(url) } }
+  })
+  try {
+    await main.pollItemsOnceForTest()
+    const sent = channel.sent.find((record) => record.input.card)!
+    const value = { kind: 'orca_item_open', itemNumber: 42, askEventId: 'evt-1', profileId: 'default' }
+    const click = (patch: Record<string, unknown>, openId = 'ou_user', messageId = sent.messageId) =>
+      main.dispatchCardActionForTest('default', {
+        messageId, operator: { openId }, action: { value: { ...value, ...patch } }
+      })
+    await click({}, 'ou_stranger')
+    await click({}, 'ou_user', 'om_wrong')
+    await click({ profileId: 'other' })
+    await click({ itemNumber: 43 })
+    await click({ askEventId: 'evt-2' })
+    assert.deepEqual(opened, [])
+    await click({ url: 'https://example.invalid/', botId: 'someone-else' })
+    assert.deepEqual(opened, ['orca://bot/owner-1?botItem=42'])
+    assert.equal(cli.calls.handoffs.length, 0)
+    await click({ kind: 'orca_item_answer', botName: 'TestBot', optionIndex: 0 })
+    assert.equal(cli.calls.handoffs.length, 1)
+    assert.match(cli.calls.handoffs[0]!.body, /--to bot:owner-1 --item 42 --type handoff/)
+    assert.match(cli.calls.handoffs[0]!.body, /"answer":"Yes"/)
+  } finally {
+    main.resetRuntimeOverrides()
+    await worker.deactivate()
+  }
+})
+
 test('the item scan pre-dedupes, pushes one card, and card actions answer once', async () => {
   const row = {
     uid: 'u1',

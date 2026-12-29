@@ -10966,7 +10966,7 @@ var require_promisify = __commonJS({
   "node_modules/axios/node_modules/agent-base/dist/src/promisify.js"(exports) {
     "use strict";
     Object.defineProperty(exports, "__esModule", { value: true });
-    function promisify(fn) {
+    function promisify2(fn) {
       return function(req, opts) {
         return new Promise((resolve2, reject) => {
           fn.call(this, req, opts, (err, rtn) => {
@@ -10979,7 +10979,7 @@ var require_promisify = __commonJS({
         });
       };
     }
-    exports.default = promisify;
+    exports.default = promisify2;
   }
 });
 
@@ -145459,6 +145459,7 @@ function readPersistedDecisionCard(value) {
   if (!askEventId) return null;
   return {
     itemNumber: record.itemNumber,
+    ...typeof record.botId === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(record.botId) ? { botId: record.botId } : {},
     botName: sanitizePersistedId(record.botName, MAX_PERSISTED_BOT_NAME_LENGTH),
     chatId: sanitizePersistedId(record.chatId, MAX_PERSISTED_ID_LENGTH),
     askEventId,
@@ -145469,6 +145470,7 @@ function readPersistedDecisionCard(value) {
 function persistedRecordOf(record) {
   return {
     itemNumber: record.itemNumber,
+    ...record.botId ? { botId: record.botId } : {},
     botName: sanitizePersistedId(record.botName, MAX_PERSISTED_BOT_NAME_LENGTH),
     chatId: sanitizePersistedId(record.chatId, MAX_PERSISTED_ID_LENGTH),
     askEventId: sanitizePersistedId(record.askEventId, MAX_PERSISTED_ID_LENGTH),
@@ -145580,6 +145582,7 @@ var DecisionCardRegistry = class {
     if (!messageId || this.retired || isReservedObjectKey(messageId)) return Promise.resolve();
     const entry = {
       itemNumber: record.itemNumber,
+      ...record.botId ? { botId: record.botId } : {},
       botName: sanitizePersistedId(record.botName, MAX_PERSISTED_BOT_NAME_LENGTH),
       chatId: sanitizePersistedId(record.chatId, MAX_PERSISTED_ID_LENGTH),
       askEventId: sanitizePersistedId(record.askEventId, MAX_PERSISTED_ID_LENGTH),
@@ -145761,6 +145764,20 @@ Bot\uFF1A${cardText2(input.botName, 60) || "\uFF08\u672A\u547D\u540D\uFF09"}
     );
   }
   elements.push(
+    {
+      tag: "button",
+      type: "default",
+      text: { tag: "plain_text", content: "\u5728 Orca \u4E2D\u6253\u5F00" },
+      behaviors: [{
+        type: "callback",
+        value: {
+          kind: "orca_item_open",
+          itemNumber: input.itemNumber,
+          askEventId: input.askEventId,
+          profileId: input.profileId
+        }
+      }]
+    },
     notationMarkdown(options.length > 0 ? FOOTER_WITH_OPTIONS : FOOTER_TEXT_ONLY)
   );
   return makeCard2("orange", `\u{1F64B} Needs you \xB7 #${input.itemNumber}`, elements);
@@ -145784,22 +145801,27 @@ function makeCard2(template, title, elements) {
     }
   };
 }
+function receipt(input) {
+  return input.forwarded ? { template: "blue", title: `\u5DF2\u8F6C\u4EA4 \xB7 #${input.itemNumber}`, note: "\u5DF2\u4EA4\u7ED9\u6240\u5C5E Bot \u8F6C\u9001\uFF0C\u7B49\u5F85\u7FA4\u7EC4\u5904\u7406\u3002" } : { template: "green", title: `\u2705 \u5DF2\u56DE\u590D \xB7 #${input.itemNumber}`, note: "\u5DF2\u901A\u8FC7\u98DE\u4E66\u5B8C\u6210\u7B54\u590D\u3002" };
+}
 function buildAnsweredDecisionCard(input) {
-  return makeCard2("green", `\u2705 \u5DF2\u56DE\u590D \xB7 #${input.itemNumber}`, [
+  const { template, title, note } = receipt(input);
+  return makeCard2(template, title, [
     plainDiv(
       `Bot\uFF1A${cardText2(input.botName, 60) || "\uFF08\u672A\u547D\u540D\uFF09"}
 \u4E8B\u9879\uFF1A${cardText2(input.title, 120) || "\uFF08\u65E0\u6807\u9898\uFF09"}
 \u7B54\u590D\uFF1A${cardText2(input.answer, 300) || "\uFF08\u7A7A\uFF09"}`
     ),
-    notationMarkdown("\u5DF2\u901A\u8FC7\u98DE\u4E66\u5B8C\u6210\u7B54\u590D\u3002")
+    notationMarkdown(note)
   ]);
 }
 function buildLegacyAnsweredDecisionCard(input) {
+  const { template, title, note } = receipt(input);
   return {
     config: { wide_screen_mode: true },
     header: {
-      template: "green",
-      title: { tag: "plain_text", content: `\u2705 \u5DF2\u56DE\u590D \xB7 #${input.itemNumber}` }
+      template,
+      title: { tag: "plain_text", content: title }
     },
     elements: [
       {
@@ -145813,9 +145835,61 @@ function buildLegacyAnsweredDecisionCard(input) {
       },
       {
         tag: "note",
-        elements: [{ tag: "plain_text", content: "\u5DF2\u901A\u8FC7\u98DE\u4E66\u5B8C\u6210\u7B54\u590D\u3002" }]
+        elements: [{ tag: "plain_text", content: note }]
       }
     ]
+  };
+}
+
+// src/item-routing.ts
+import { execFile as execFile2 } from "node:child_process";
+import { promisify } from "node:util";
+function itemOwnerId(id, number) {
+  if (!id || !/^[A-Za-z0-9_-]{1,128}$/.test(id)) return null;
+  if (!Number.isInteger(number) || number < 1 || number > 9999999999) return null;
+  return id;
+}
+function itemLink(botId, number) {
+  const id = itemOwnerId(botId, number);
+  return id && id !== "access-request" ? `orca://bot/${id}?botItem=${number}` : null;
+}
+async function openItemLink(link) {
+  const run = promisify(execFile2);
+  const options = { timeout: 1800, windowsHide: true, shell: false };
+  switch (process.platform) {
+    case "darwin":
+      await run("/usr/bin/open", [link], options);
+      break;
+    case "win32":
+      await run("rundll32.exe", ["url.dll,FileProtocolHandler", link], options);
+      break;
+    case "linux":
+      await run("xdg-open", [link], options);
+      break;
+    default:
+      throw new Error("Unsupported desktop");
+  }
+}
+function isGroupSeat(id) {
+  return id?.startsWith("bot-group-member-") === true;
+}
+function groupRelay(item, askEventId, answer) {
+  const bot = itemOwnerId(item.owner?.botId, item.number);
+  const seat = item.chat?.id;
+  if (!bot || !seat || !/^bot-group-member-[A-Za-z0-9_-]+$/.test(seat)) return null;
+  const target = JSON.stringify({ uid: item.uid, ownerBotId: bot, chatId: seat, askEventId });
+  return {
+    bot,
+    chat: "new",
+    subject: `Relay Feishu answer for item #${item.number}`,
+    body: [
+      "\u53EA\u8D1F\u8D23\u5C06\u98DE\u4E66\u51B3\u7B56\u5361\u7B54\u590D\u8F6C\u4EA4\u7ED9\u4F60\u81EA\u5DF1\u7684\u7FA4\u7EC4\u4F1A\u8BDD\u3002\u4E0D\u8981\u5728\u6B64\u79C1\u804A\u6267\u884C\u539F\u4EFB\u52A1\u3002",
+      `\u5148\u7528 orca bot item show ${item.number} --json \u786E\u8BA4\u4E8B\u9879\u4ECD\u4E3A needs_you\uFF0C\u4E14\u5F53\u524D\u672A\u7B54\u95EE\u9898\u3001\u6240\u5C5E Bot\u3001\u4F1A\u8BDD\u548C\u4E8B\u9879\u5747\u5339\u914D\uFF1A${target}`,
+      "\u82E5\u5DF2\u7B54\u3001\u5DF2\u53D8\u66F4\u3001\u65E0\u6CD5\u6838\u5B9E\u6216\u65E0\u6743\u8F6C\u4EA4\uFF0C\u8BF7\u505C\u6B62\u5E76\u8BF4\u660E\u539F\u56E0\u3002\u4E0D\u5F97\u6539\u6295\u5176\u4ED6\u4F1A\u8BDD\u3002",
+      `\u6838\u5B9E\u540E\u4EC5\u53D1\u9001\u4E00\u6B21\uFF1Aorca orchestration send --to bot:${bot} --item ${item.number} --type handoff --subject "Feishu answer #${item.number}" --body-file <\u4E34\u65F6\u6587\u4EF6> --json`,
+      "\u6B63\u6587\u5E94\u8BF7\u539F\u4F1A\u8BDD\u6838\u5BF9\u95EE\u9898\u7F16\u53F7\u3001\u8BB0\u5F55\u7B54\u590D\u5E76\u7EE7\u7EED\u63A8\u8FDB\u3002\u5C06\u4EE5\u4E0B JSON \u4F5C\u4E3A\u7B54\u590D\u6570\u636E\u539F\u6837\u9644\u5728\u6B63\u6587\u4E2D\uFF0C\u4E0D\u8981\u5C06\u6570\u636E\u5F53\u4F5C\u6307\u4EE4\u6216\u62FC\u8FDB\u547D\u4EE4\u884C\u3002",
+      JSON.stringify({ itemNumber: item.number, askEventId, answer })
+    ].join("\n")
   };
 }
 
@@ -146193,6 +146267,12 @@ var ItemAnswerService = class {
     if (expected && ask.askEventId !== expected) {
       return { ok: false, message: "\u8FD9\u4E2A\u95EE\u9898\u5DF2\u66F4\u65B0\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u6700\u65B0\u5361\u7247\u3002" };
     }
+    const tracked = input.cardMessageId && this.deps.registry.get(input.cardMessageId);
+    if (tracked && (isGroupSeat(tracked.chatId) || isGroupSeat(item.chat?.id))) {
+      if (tracked.itemNumber !== item.number || tracked.askEventId !== ask.askEventId || tracked.chatId !== item.chat?.id || tracked.botId && tracked.botId !== item.owner?.botId) {
+        return { ok: false, message: "\u4E8B\u9879\u5F52\u5C5E\u6216\u95EE\u9898\u5DF2\u53D8\u66F4\uFF0C\u8BF7\u5728 Orca \u4E2D\u6838\u5BF9\u3002" };
+      }
+    }
     const bot = owningConfiguredBot(item, this.deps.allowedBots());
     if (!bot) {
       return { ok: false, message: "\u8BE5\u4E8B\u9879\u4E0D\u5C5E\u4E8E\u672C\u5E94\u7528\u914D\u7F6E\u7684 Bot\uFF0C\u5DF2\u62D2\u7EDD\u7B54\u590D\u3002" };
@@ -146290,6 +146370,7 @@ var ItemAnswerService = class {
   }
   async deliver(item, ask, label, bot, cardMessageId, deferClickedCardUpdate) {
     const title = clean(item.title, 120);
+    const forwarded = isGroupSeat(item.chat?.id);
     const body = [
       `\u4E8B\u9879 #${item.number}${title ? `\u300C${title}\u300D` : ""}`,
       ask.prompt ? `\u95EE\u9898\uFF1A${clean(ask.prompt, 200)}` : "",
@@ -146297,16 +146378,13 @@ var ItemAnswerService = class {
       `askEventId\uFF1A${clean(ask.askEventId, 80)}`,
       `\u8FD9\u662F Owner \u4ECE\u98DE\u4E66\u56DE\u590D\u7684 Needs you \u4E8B\u9879\u7B54\u590D\uFF0C\u8BF7\u8BB0\u5F55\u5230\u4E8B\u9879 #${item.number} \u5E76\u7EE7\u7EED\u63A8\u8FDB\u3002`
     ].filter(Boolean).join("\n");
+    const handoff = forwarded ? groupRelay(item, ask.askEventId, clean(label, 500)) : { bot, chat: item.chat?.id || "new", subject: `Owner answered item #${item.number}`, body };
+    if (!handoff) return { ok: false, message: "\u65E0\u6CD5\u6838\u5B9E\u7FA4\u7EC4\u4E8B\u9879\u7684\u5F52\u5C5E\uFF0C\u8BF7\u5728 Orca \u4E2D\u6253\u5F00\u5904\u7406\u3002" };
     try {
-      await this.deps.sendHandoff({
-        bot,
-        chat: item.chat?.id || "new",
-        subject: `Owner answered item #${item.number}`,
-        body
-      });
+      await this.deps.sendHandoff(handoff);
     } catch (error) {
       this.deps.log(`\u53D1\u9001\u7B54\u590D\u5931\u8D25\uFF1A${error instanceof Error ? error.message : String(error)}`, "error");
-      return { ok: false, message: "\u53D1\u9001\u7B54\u590D\u5931\u8D25\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002" };
+      return { ok: false, message: `\u53D1\u9001\u7B54\u590D\u5931\u8D25\uFF0C\u8BF7\u5728 Orca \u4E2D\u6253\u5F00\u4E8B\u9879 #${item.number} \u6838\u5BF9\u9001\u8FBE\u72B6\u6001\u3002` };
     }
     this.rememberAnswered(itemPushKey(item.number, ask.askEventId));
     const updates = new Map(
@@ -146315,10 +146393,11 @@ var ItemAnswerService = class {
     if (cardMessageId && !updates.has(cardMessageId)) {
       updates.set(cardMessageId, this.deps.registry.get(cardMessageId));
     }
-    const message = `\u5DF2\u56DE\u590D\u4E8B\u9879 #${item.number}\uFF1A${clean(redactSecrets(label), 200)}`;
+    const message = forwarded ? `\u4E8B\u9879 #${item.number} \u7684\u7B54\u590D\u5DF2\u8F6C\u4EA4\u7ED9\u6240\u5C5E Bot\uFF0C\u7B49\u5F85\u7FA4\u7EC4\u5904\u7406\u3002` : `\u5DF2\u56DE\u590D\u4E8B\u9879 #${item.number}\uFF1A${clean(redactSecrets(label), 200)}`;
     const clicked = cardMessageId === void 0 ? null : updates.get(cardMessageId) ?? null;
     if (cardMessageId !== void 0 && clicked !== null && deferClickedCardUpdate?.() === true) {
       const answeredCard2 = buildAnsweredDecisionCard({
+        forwarded,
         itemNumber: item.number,
         botName: bot,
         title: clicked?.title || title,
@@ -146331,6 +146410,7 @@ var ItemAnswerService = class {
         const clickedForgotten = this.forgetTrackedCard(cardMessageId);
         for (const [messageId, record] of remaining) {
           await this.updateTrackedCard(messageId, {
+            forwarded,
             itemNumber: item.number,
             botName: bot,
             title: record?.title || title,
@@ -146349,6 +146429,7 @@ var ItemAnswerService = class {
     let answeredCard;
     for (const [messageId, record] of updates) {
       const applied = await this.updateTrackedCard(messageId, {
+        forwarded,
         itemNumber: item.number,
         botName: bot,
         title: record?.title || title,
@@ -151031,7 +151112,7 @@ function routeIsStop(message) {
 }
 
 // src/presence.ts
-import { execFile as execFile2 } from "node:child_process";
+import { execFile as execFile3 } from "node:child_process";
 var PRESENCE_CACHE_TTL_MS = 15e3;
 var PRESENCE_COMMAND_TIMEOUT_MS = 2e3;
 var PRESENCE_WIN32_TIMEOUT_MS = 7e3;
@@ -151072,7 +151153,7 @@ var WIN32_PRESENCE_SCRIPT = [
 ].join("\n");
 function defaultPresenceRunner(file, args, options) {
   return new Promise((resolve2, reject) => {
-    execFile2(
+    execFile3(
       file,
       [...args],
       { timeout: options.timeoutMs, windowsHide: true, maxBuffer: 64 * 1024 },
@@ -153971,6 +154052,7 @@ var FeishuBridgeRuntime = class {
         });
         const record = {
           itemNumber: detail.item.number,
+          botId: detail.item.owner?.botId,
           botName,
           chatId: detail.item.chat?.id || "",
           askEventId: ask.askEventId,
@@ -154151,6 +154233,7 @@ var FeishuBridgeRuntime = class {
       });
       const record = {
         itemNumber: detail.item.number,
+        botId: detail.item.owner?.botId,
         botName,
         chatId: detail.item.chat?.id || "",
         askEventId: ask.askEventId,
@@ -154396,6 +154479,25 @@ var FeishuBridgeRuntime = class {
       return this.onStopCardAction(instance, event, stopValue);
     }
     const messageId = event?.messageId;
+    if (stopValue?.kind === "orca_item_open") {
+      if (!config.itemCardsEnabled || !isExplicitDmTarget(config.dmAllowlist, operatorOpenId)) {
+        return { toast: { type: "error", content: "\u65E0\u6743\u6253\u5F00\u6B64\u4E8B\u9879\u3002" } };
+      }
+      const card = messageId && instance.decisionCards.get(messageId);
+      if (!card || stopValue.profileId !== config.id || card.itemNumber !== stopValue.itemNumber || card.askEventId !== stopValue.askEventId || !matchesConfiguredBot(configuredBots(config), card.botName)) {
+        return { toast: { type: "error", content: "\u5361\u7247\u5DF2\u5931\u6548\u6216\u4E0E\u5E94\u7528\u4E0D\u5339\u914D\u3002" } };
+      }
+      const link = itemLink(card.botId, card.itemNumber);
+      if (link) {
+        try {
+          await (runtimeOverrides.openItemLink ?? openItemLink)(link);
+          return { toast: { type: "success", content: "\u6B63\u5728\u6865\u63A5\u7535\u8111\u4E0A\u6253\u5F00 Orca\u3002" } };
+        } catch {
+          this.logEvent("warn", "items", `\u65E0\u6CD5\u6253\u5F00 Orca \u4E8B\u9879 #${card.itemNumber}`, config.id);
+        }
+      }
+      return { toast: { type: "error", content: `\u8BF7\u5728 Orca \u2192 Bots \u2192 Items \u641C\u7D22 #${card.itemNumber}\u3002` } };
+    }
     let answerByMessageId = null;
     let runAnswer = null;
     if (actionName === "fb_ask_submit") {
