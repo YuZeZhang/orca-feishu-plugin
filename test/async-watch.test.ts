@@ -1376,6 +1376,86 @@ test('an unknown state without an error entry waits for the TTL and only reports
   assert.equal(registry.size, 0)
 })
 
+test('a missing-state turn with assistant text and an error entry ends failed without pushing', async () => {
+  for (const state of [undefined, null]) {
+    const delivered: string[] = []
+    const terminals: Array<[string, string, string]> = []
+    const registry = new AsyncWatchRegistry({
+      readReply: async () => ({
+        state: state as unknown as string | null,
+        entries: [
+          handoffEntry(),
+          { kind: 'message', role: 'assistant', text: 'partial answer' },
+          { kind: 'error', text: 'runner failed' }
+        ]
+      }),
+      getConfig: () => DEFAULT_CONFIG,
+      now: () => 1_000,
+      log: () => {},
+      onReply: async (_watch, text) => {
+        delivered.push(text)
+      },
+      onTerminal: async (watch, outcome, summary) => {
+        terminals.push([watch.key, outcome, summary])
+      },
+      autoStart: false
+    })
+    const key = `k-missing-with-text-${String(state)}`
+    registry.register(watchRegistration(key))
+    await registry.pollOnce()
+    assert.deepEqual(delivered, [], String(state))
+    assert.deepEqual(terminals, [[key, 'failed', 'runner failed']], String(state))
+    assert.equal(registry.size, 0)
+  }
+})
+
+test('an unknown state with no error entry ends as chat_closed when the Orca chat is closed', async () => {
+  const entrySets: TranscriptEntry[][] = [
+    [handoffEntry()],
+    [handoffEntry(), { kind: 'message', role: 'assistant', text: 'progress text' }]
+  ]
+  for (const state of [undefined, null]) {
+    for (const entries of entrySets) {
+      const delivered: string[] = []
+      const terminals: Array<[string, string, string]> = []
+      const registry = new AsyncWatchRegistry({
+        readReply: async () => ({ state: state as unknown as string | null, entries }),
+        isChatClosed: async () => true,
+        getConfig: () => DEFAULT_CONFIG,
+        now: () => 1_000,
+        log: () => {},
+        onReply: async (_watch, text) => {
+          delivered.push(text)
+        },
+        onTerminal: async (watch, outcome, summary) => {
+          terminals.push([watch.key, outcome, summary])
+        },
+        autoStart: false
+      })
+      const key = `k-closed-unknown-${String(state)}-${entries.length}`
+      registry.register(watchRegistration(key))
+      await registry.pollOnce()
+      assert.deepEqual(delivered, [], key)
+      assert.deepEqual(terminals, [[key, 'chat_closed', '']], key)
+      assert.equal(registry.size, 0, key)
+    }
+  }
+})
+
+test('resolveTerminalOutcome accepts completed and idle turn states with a reply', () => {
+  const entries: TranscriptEntry[] = [
+    handoffEntry(),
+    { kind: 'message', role: 'assistant', text: 'done' }
+  ]
+  for (const state of ['done', 'idle', 'completed']) {
+    assert.equal(
+      resolveTerminalOutcome({ entries, state, anchor: 'm1', chatClosed: true, expired: true }),
+      'completed',
+      state
+    )
+  }
+})
+
 test('resolveTerminalOutcome orders completed over failed over chat_closed over expired', () => {
   const entries: TranscriptEntry[] = [
     handoffEntry(),

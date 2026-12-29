@@ -314,12 +314,16 @@ export type TurnOutcome = 'completed' | 'failed' | 'pending'
 /**
  * Classifies one polled turn anchored to this handoff (ref or full body).
  *
- * - `completed`: a terminal turn (`done`, `idle` or `completed`) has an
- *   assistant reply after our handoff. A reply also wins over an error reported
- *   by the same turn (reply-before-error precedence).
- * - `failed`: state `error`/`failed`, or a missing/unknown state with a
- *   `kind: 'error'` entry after our handoff (Orca 1.4.326 omits `state` on
- *   failed or interrupted turns), when no assistant reply takes precedence.
+ * - `completed`: a finished turn (`done`, `idle` or `completed`) has an
+ *   assistant reply after our handoff. Reply-before-error precedence applies
+ *   only to finished states and explicit `error`/`failed` states: an assistant
+ *   reply after the handoff still yields `completed` for state `error`/`failed`.
+ * - `failed`: state `error`/`failed` without an assistant reply; a finished
+ *   state without an assistant reply but with a `kind: 'error'` entry after
+ *   our handoff; or a missing/unknown state with any `kind: 'error'` entry
+ *   after our handoff (Orca 1.4.326 omits `state` on failed or interrupted
+ *   turns). For a missing/unknown state an assistant text does not change
+ *   this: an error entry still yields `failed`.
  * - `pending`: everything else, including the unfinished states `working`,
  *   `running`, `blocked` and `waiting`, and unknown states without an error.
  */

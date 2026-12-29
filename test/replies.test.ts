@@ -465,6 +465,39 @@ test('extractTurnOutcome treats a missing host state with an error entry as fail
   )
 })
 
+test('extractTurnOutcome treats a missing state with assistant text and an error entry as failed', () => {
+  const handoff = { kind: 'message', role: 'user', text: `${HANDOFF_STATIC_PREFIX}[Feishu DM] a: hi\n[ref: r1]` }
+  const assistant = { kind: 'message', role: 'assistant', text: 'partial answer' }
+  const errorEntry = { kind: 'error', text: 'boom' }
+  for (const state of [undefined, null]) {
+    assert.equal(
+      extractTurnOutcome([handoff, assistant, errorEntry], state, 'r1'),
+      'failed',
+      `error after assistant (${String(state)})`
+    )
+    assert.equal(
+      extractTurnOutcome([handoff, errorEntry, assistant], state, 'r1'),
+      'failed',
+      `error before assistant (${String(state)})`
+    )
+    // Without an error entry, assistant text on an unknown state stays pending.
+    assert.equal(extractTurnOutcome([handoff, assistant], state, 'r1'), 'pending')
+  }
+})
+
+test('extractTurnOutcome accepts completed and idle as finished turn states', () => {
+  const handoff = { kind: 'message', role: 'user', text: `${HANDOFF_STATIC_PREFIX}[Feishu DM] a: hi\n[ref: r1]` }
+  const reply = { kind: 'message', role: 'assistant', text: 'answer' }
+  const errorEntry = { kind: 'error', text: 'boom' }
+  for (const state of ['done', 'idle', 'completed']) {
+    assert.equal(extractTurnOutcome([handoff, reply], state, 'r1'), 'completed', state)
+    // A finished state with no reply and an error entry is a failure.
+    assert.equal(extractTurnOutcome([handoff, errorEntry], state, 'r1'), 'failed', state)
+    // A finished state without a reply or error is still pending.
+    assert.equal(extractTurnOutcome([handoff], state, 'r1'), 'pending', state)
+  }
+})
+
 test('extractTurnFailureSummary returns only a sanitized error after this handoff', () => {
   const handoff = { kind: 'message', role: 'user', text: `${HANDOFF_STATIC_PREFIX}[Feishu DM] a: hi\n[ref: r1]` }
   const entries = [
