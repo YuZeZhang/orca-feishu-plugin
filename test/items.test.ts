@@ -390,13 +390,20 @@ test('group relay instructions are shell-independent and keep the answer JSON ou
   assert.doesNotMatch(body, /--body-file\s+<\S+>/)
   assert.match(body, /文件工具/)
   assert.match(body, /绝对路径/)
-  assert.match(body, /--body-file BODY_FILE/)
+  assert.match(body, /--body-file "BODY_FILE"/)
+  assert.doesNotMatch(body, /--body-file BODY_FILE/)
+  assert.match(body, /引号是命令的一部分/)
+  assert.match(body, /路径含空格/)
   const lines = body.split('\n')
   const command = lines.find((line) => line.includes('orca orchestration send'))
   assert.ok(command)
-  assert.match(command, /--body-file BODY_FILE/)
+  assert.match(command, /--body-file "BODY_FILE" --json/)
   assert.equal(command.includes('"answer"'), false)
   assert.equal(command.includes(answer), false)
+  // A temp path with spaces stays inside the quoted placeholder as one argument.
+  const spacedPath = 'C:\\Temp\\orca answer\\body file.txt'
+  const resolved = command.replace('"BODY_FILE"', `"${spacedPath}"`)
+  assert.match(resolved, /--body-file "C:\\Temp\\orca answer\\body file\.txt" --json/)
   assert.equal(lines.at(-1), JSON.stringify({ itemNumber: 42, askEventId: 'e9', answer }))
 })
 
