@@ -390,6 +390,11 @@ test('extractTurnOutcome distinguishes completed, failed and pending anchored to
     ),
     'completed'
   )
+  const progress = [handoff, { kind: 'message', role: 'assistant', text: 'reviewing' }]
+  for (const state of ['working', 'running', 'waiting', 'blocked', null, undefined]) {
+    assert.equal(extractTurnOutcome(progress, state, 'r1'), 'pending', String(state))
+  }
+  assert.equal(extractTurnOutcome(progress, 'done', 'r1'), 'completed')
   assert.equal(extractTurnOutcome([handoff], 'done', 'r1'), 'pending')
   assert.equal(extractTurnOutcome([handoff], 'working', 'r1'), 'pending')
   assert.equal(extractTurnOutcome([handoff], 'error', 'r1'), 'failed')
@@ -413,6 +418,84 @@ test('extractTurnOutcome distinguishes completed, failed and pending anchored to
   // No handoff entry yet (or a different ref) is always pending, even on error.
   assert.equal(extractTurnOutcome([{ kind: 'error', text: 'boom' }], 'error', 'r1'), 'pending')
   assert.equal(extractTurnOutcome([handoff], 'error', 'r-other'), 'pending')
+})
+
+test('extractTurnOutcome treats a missing host state with an error entry as failed', () => {
+  const handoff = { kind: 'message', role: 'user', text: `${HANDOFF_STATIC_PREFIX}[Feishu DM] a: hi\n[ref: r1]` }
+  const failed = [handoff, { kind: 'error', text: 'boom' }]
+  // Orca 1.4.326 omits `state` on failed or interrupted turns.
+  assert.equal(extractTurnOutcome(failed, undefined, 'r1'), 'failed')
+  assert.equal(extractTurnOutcome(failed, null, 'r1'), 'failed')
+  // Any non-finished state still recognizes the error entry after the handoff.
+  assert.equal(extractTurnOutcome(failed, 'paused', 'r1'), 'failed')
+  // Unfinished states stay pending even with an error entry.
+  for (const state of ['working', 'running', 'blocked', 'waiting']) {
+    assert.equal(extractTurnOutcome(failed, state, 'r1'), 'pending', state)
+  }
+  // An error before the handoff never counts.
+  assert.equal(
+    extractTurnOutcome([{ kind: 'error', text: 'old' }, handoff], undefined, 'r1'),
+    'pending'
+  )
+  // Reply-before-error precedence is kept for terminal and failed states.
+  assert.equal(
+    extractTurnOutcome(
+      [handoff, { kind: 'message', role: 'assistant', text: 'answer' }, { kind: 'error', text: 'late' }],
+      'done',
+      'r1'
+    ),
+    'completed'
+  )
+  assert.equal(
+    extractTurnOutcome(
+      [handoff, { kind: 'message', role: 'assistant', text: 'answer' }],
+      'error',
+      'r1'
+    ),
+    'completed'
+  )
+  // Unknown state with assistant text and no error entry stays pending.
+  assert.equal(
+    extractTurnOutcome(
+      [handoff, { kind: 'message', role: 'assistant', text: 'progress' }],
+      undefined,
+      'r1'
+    ),
+    'pending'
+  )
+})
+
+test('extractTurnOutcome treats a missing state with assistant text and an error entry as failed', () => {
+  const handoff = { kind: 'message', role: 'user', text: `${HANDOFF_STATIC_PREFIX}[Feishu DM] a: hi\n[ref: r1]` }
+  const assistant = { kind: 'message', role: 'assistant', text: 'partial answer' }
+  const errorEntry = { kind: 'error', text: 'boom' }
+  for (const state of [undefined, null]) {
+    assert.equal(
+      extractTurnOutcome([handoff, assistant, errorEntry], state, 'r1'),
+      'failed',
+      `error after assistant (${String(state)})`
+    )
+    assert.equal(
+      extractTurnOutcome([handoff, errorEntry, assistant], state, 'r1'),
+      'failed',
+      `error before assistant (${String(state)})`
+    )
+    // Without an error entry, assistant text on an unknown state stays pending.
+    assert.equal(extractTurnOutcome([handoff, assistant], state, 'r1'), 'pending')
+  }
+})
+
+test('extractTurnOutcome accepts completed and idle as finished turn states', () => {
+  const handoff = { kind: 'message', role: 'user', text: `${HANDOFF_STATIC_PREFIX}[Feishu DM] a: hi\n[ref: r1]` }
+  const reply = { kind: 'message', role: 'assistant', text: 'answer' }
+  const errorEntry = { kind: 'error', text: 'boom' }
+  for (const state of ['done', 'idle', 'completed']) {
+    assert.equal(extractTurnOutcome([handoff, reply], state, 'r1'), 'completed', state)
+    // A finished state with no reply and an error entry is a failure.
+    assert.equal(extractTurnOutcome([handoff, errorEntry], state, 'r1'), 'failed', state)
+    // A finished state without a reply or error is still pending.
+    assert.equal(extractTurnOutcome([handoff], state, 'r1'), 'pending', state)
+  }
 })
 
 test('extractTurnFailureSummary returns only a sanitized error after this handoff', () => {

@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { LarkChannelError } from '@larksuite/channel'
 import {
   Delivery,
   shouldRetryWithoutThread,
@@ -12,6 +13,13 @@ interface Sent {
   chatId: string
   input: DeliveryInput
   options?: { replyTo?: string; replyInThread?: boolean }
+}
+
+/** Real @larksuite/channel error shape: HTTP 400/Feishu code wrapped with an Axios-like cause. */
+function feishuFormatError(code: number, msg: string): LarkChannelError {
+  return new LarkChannelError('format_error', msg, {
+    cause: { response: { status: 400, data: { code, msg } } }
+  })
 }
 
 function channel(options: { failMarkdown?: boolean; failText?: boolean } = {}) {
@@ -392,4 +400,165 @@ test('an empty chat id is never sent and a platform error never throws', async (
   const bad = new Delivery(throwing)
   const failed = await bad.send('oc_1', { text: 'hi' })
   assert.equal(failed.delivered, false)
+})
+
+test('a format_error naming reply in thread retries once with only replyTo when opted in', async () => {
+  const cases: Array<[string, unknown]> = [
+    [
+      '230071 English',
+      feishuFormatError(230071, 'The message does not support reply in thread.')
+    ],
+    ['230071 Chinese', feishuFormatError(230071, '该消息不支持话题回复')],
+    [
+      '230072 English',
+      feishuFormatError(230072, 'The chat does not support reply in thread.')
+    ],
+    ['230072 Chinese', feishuFormatError(230072, '该消息不支持回复线程')],
+    [
+      'axios cause.response.data.msg',
+      {
+        code: 'format_error',
+        message: 'Request failed with status code 400',
+        cause: {
+          response: {
+            status: 400,
+            data: { code: 230072, msg: '不支持回复到话题' }
+          }
+        }
+      }
+    ]
+  ]
+  for (const [label, error] of cases) {
+    const sent: Sent[] = []
+    let threadedAttempts = 0
+    const port: DeliveryChannel = {
+      async send(chatId, input, opts) {
+        if (opts?.replyInThread) {
+          threadedAttempts += 1
+          throw error
+        }
+        sent.push({ chatId, input, options: opts })
+        return { messageId: 'm-1' }
+      }
+    }
+    const logs: string[] = []
+    const delivery = new Delivery(port, {
+      log: (message) => logs.push(message),
+      retryThreadFormatError: true
+    })
+    const result = await delivery.send(
+      'oc_1',
+      { text: 'SECRET_DRAFT_BODY' },
+      { replyTo: 'om_root', replyInThread: true, dedupeKey: `k-format-${label}` }
+    )
+    assert.equal(result.delivered, true, label)
+    assert.equal(threadedAttempts, 1, label)
+    assert.deepEqual(sent[0]!.options, { replyTo: 'om_root' }, label)
+    const joined = logs.join('\n')
+    assert.match(joined, /降级为普通回复（原因：format_error）/, label)
+    assert.equal(joined.includes('SECRET_DRAFT_BODY'), false, label)
+    assert.equal(joined.includes('reply in thread'), false, label)
+    assert.equal(joined.includes('does not support'), false, label)
+    assert.equal(joined.includes('不支持'), false, label)
+  }
+})
+
+test('format_error thread retry is opt-in and 230019 missing topic is not retried', async () => {
+  let retried = 0
+  const threadedPort: DeliveryChannel = {
+    async send(_chatId, _input, opts) {
+      if (opts?.replyInThread) {
+        throw feishuFormatError(230071, 'The message does not support reply in thread.')
+      }
+      retried += 1
+      return { messageId: 'm-1' }
+    }
+  }
+  const optedIn = new Delivery(threadedPort, { retryThreadFormatError: true })
+  assert.equal(
+    (await optedIn.send('oc_1', { text: 'hi' }, { replyTo: 'om_1', replyInThread: true }))
+      .delivered,
+    true
+  )
+  assert.equal(retried, 1)
+  for (const error of [
+    feishuFormatError(230071, 'The message does not support reply in thread.'),
+    feishuFormatError(230072, '该消息不支持话题回复')
+  ]) {
+    let calls = 0
+    const port: DeliveryChannel = {
+      async send() {
+        calls += 1
+        throw error
+      }
+    }
+    const delivery = new Delivery(port, { retryThreadFormatError: false })
+    const result = await delivery.send(
+      'oc_1',
+      { text: 'hi' },
+      { replyTo: 'om_1', replyInThread: true }
+    )
+    assert.equal(result.delivered, false)
+    assert.equal(calls, 1)
+  }
+  let unrelatedCalls = 0
+  const unrelatedPort: DeliveryChannel = {
+    async send() {
+      unrelatedCalls += 1
+      throw feishuFormatError(230001, 'card 2.0 unsupported')
+    }
+  }
+  const unrelated = new Delivery(unrelatedPort, { retryThreadFormatError: true })
+  assert.equal(
+    (await unrelated.send('oc_1', { text: 'hi' }, { replyTo: 'om_1', replyInThread: true }))
+      .delivered,
+    false
+  )
+  assert.equal(unrelatedCalls, 1)
+  // 230019 ("话题不存在" / "topic does not exist") is not a thread-support
+  // rejection, so it must not trigger the without-thread retry.
+  for (const msg of ['话题不存在', 'topic does not exist']) {
+    let calls = 0
+    const port: DeliveryChannel = {
+      async send(_chatId, _input, opts) {
+        calls += 1
+        if (opts?.replyInThread) throw feishuFormatError(230019, msg)
+        return { messageId: 'm-1' }
+      }
+    }
+    const delivery = new Delivery(port, { retryThreadFormatError: true })
+    const result = await delivery.send(
+      'oc_1',
+      { text: 'hi' },
+      { replyTo: 'om_1', replyInThread: true }
+    )
+    assert.equal(result.delivered, false, msg)
+    assert.equal(calls, 1, msg)
+  }
+})
+
+test('fallback logs contain fixed text and reason codes, never SDK error bodies', async () => {
+  const sent: Sent[] = []
+  const port: DeliveryChannel = {
+    async send(chatId, input, opts) {
+      if ('card' in input) {
+        throw Object.assign(new Error('card rejected: SECRET_DRAFT_BODY'), { code: 'format_error' })
+      }
+      if ('markdown' in input) {
+        throw Object.assign(new Error('markdown rejected: SECRET_DRAFT_BODY'), {
+          code: 'format_error'
+        })
+      }
+      sent.push({ chatId, input, options: opts })
+      return { messageId: 'm-1' }
+    }
+  }
+  const logs: string[] = []
+  const delivery = new Delivery(port, { log: (message) => logs.push(message) })
+  assert.equal(await delivery.sendReply('oc_1', 'SECRET_DRAFT_BODY', { mode: 'smart' }), true)
+  assert.equal(sent.length, 1)
+  const joined = logs.join('\n')
+  assert.match(joined, /回复卡片发送失败，降级为原消息格式（原因：format_error）/)
+  assert.match(joined, /markdown 发送失败，改用纯文本（原因：format_error）/)
+  assert.equal(joined.includes('SECRET_DRAFT_BODY'), false)
 })

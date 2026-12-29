@@ -404,6 +404,9 @@
     return "function" == typeof t4 ? t4(n2) : t4;
   }
 
+  // src/protocol.ts
+  var MAX_DIRECT_SEND_LENGTH = 4e3;
+
   // src/text.ts
   var LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
   var ZWNJ = String.fromCharCode(8204);
@@ -426,6 +429,9 @@
   );
   function sanitizeHandoffText(value) {
     return value.replace(LONE_SURROGATE, "").replace(HANDOFF_CONTROLS, "").replace(HANDOFF_FORMAT, "").replace(LINE_SEPARATORS, "\n");
+  }
+  function normalizeDirectSendText(value) {
+    return sanitizeHandoffText(value.replace(/\r\n?/g, "\n")).trim();
   }
 
   // src/chunk.ts
@@ -1413,6 +1419,24 @@ ${value}` : value;
       return false;
     }
   }
+  function directSendSignature(binding, draft) {
+    return [
+      binding.key,
+      binding.chatId,
+      binding.threadKey ?? "",
+      normalizeDirectSendText(draft)
+    ].join("\0");
+  }
+  function resolveDirectSendRequest(previous, signature, generate) {
+    if (previous && previous.requestId !== "" && previous.signature === signature) return previous;
+    return { requestId: generate(), signature };
+  }
+  function clearDirectSendFeedback(state) {
+    return { ...state, sending: false, sent: void 0, error: void 0 };
+  }
+  function directSendBlockedByPartial(state, signature) {
+    return state?.partial === true && state.requestSignature === signature;
+  }
 
   // src/panel/api.ts
   var NO_FRAME_MESSAGE = "\u8FD9\u4E2A\u9762\u677F\u9700\u8981\u5728 Orca \u684C\u9762\u5E94\u7528\u4E2D\u6253\u5F00\uFF1A\u5F53\u524D\u73AF\u5883\u6CA1\u6709 window.orca\uFF0C\u65E0\u6CD5\u8FDE\u63A5\u63D2\u4EF6 worker\u3002";
@@ -2113,7 +2137,7 @@ ${value}` : value;
       capFiles: "\u5141\u8BB8\u6587\u4EF6\u53CC\u5411\u4F20\u8F93",
       capFilesHint: "\u9ED8\u8BA4\u5F00\u542F\u3002\u5165\u7AD9\u6587\u672C/\u4EE3\u7801/\u65E5\u5FD7\u6587\u4EF6\u4E0B\u8F7D\u5230\u672C\u673A\u4E34\u65F6\u76EE\u5F55\uFF08\u5355\u6761\u6700\u591A 3 \u4E2A\u3001\u6BCF\u4E2A\u4E0D\u8D85\u8FC7 2 MB\u3001\u540E\u7F00\u6821\u9A8C\u4E0E\u4E8C\u8FDB\u5236\u63A2\u6D4B\uFF09\uFF1BBot \u53EF\u7528 [\u8BF4\u660E](\u672C\u5730\u7EDD\u5BF9\u8DEF\u5F84) \u53D1\u6587\u4EF6\uFF08\u4EC5\u9650\u53D7\u63A7\u76EE\u5F55\uFF0C\u5355\u4E2A\u4E0D\u8D85\u8FC7 20 MB\uFF0C\u6BCF\u8F6E\u6700\u591A 3 \u4E2A\uFF09\u3002",
       capAsync: "\u8D85\u65F6\u540E\u81EA\u52A8\u5F02\u6B65\u56DE\u63A8",
-      capAsyncHint: "\u9ED8\u8BA4\u5F00\u542F\u3002\u7B49\u5F85\u8D85\u65F6\u540E\u4EFB\u52A1\u7EE7\u7EED\u5728 Orca \u540E\u53F0\u8FD0\u884C\uFF0C\u5B8C\u6210\u540E\u81EA\u52A8\u56DE\u63A8\u5230\u672C\u4F1A\u8BDD\uFF08\u6700\u957F\u8DDF\u8E2A 30 \u5206\u949F\u3001\u6BCF\u4E2A\u5E94\u7528\u6700\u591A 20 \u4E2A\u4F1A\u8BDD\uFF09\u3002\u4E4B\u540E\u7684\u65B0\u6D88\u606F\u6216 /new \u4F1A\u53D6\u6D88\u65E7\u76D1\u542C\u3002\u91CD\u542F\u6216\u91CD\u8FDE\u540E\u4F1A\u81EA\u52A8\u6062\u590D\u672A\u8FC7\u671F\u7684\u76D1\u542C\uFF1B\u4EFB\u52A1\u5931\u8D25\u6216 Orca \u4F1A\u8BDD\u5173\u95ED\u65F6\u4F1A\u63D0\u524D\u53D1\u9001\u8131\u654F\u63D0\u793A\u3002\u53EF\u5728\u4E0B\u65B9\u81EA\u5B9A\u4E49\u7B49\u5F85\u63D0\u793A\u4E0E\u6700\u7EC8\u7ED3\u679C\u6807\u9898\u3002",
+      capAsyncHint: "\u9ED8\u8BA4\u5F00\u542F\u3002\u7B49\u5F85\u8D85\u65F6\u540E\u4EFB\u52A1\u7EE7\u7EED\u5728 Orca \u540E\u53F0\u8FD0\u884C\uFF0C\u5B8C\u6210\u540E\u81EA\u52A8\u56DE\u63A8\u5230\u672C\u4F1A\u8BDD\uFF08\u6700\u957F\u8DDF\u8E2A 30 \u5206\u949F\u3001\u6BCF\u4E2A\u5E94\u7528\u6700\u591A 20 \u4E2A\u4F1A\u8BDD\uFF09\u3002\u4E4B\u540E\u7684\u65B0\u6D88\u606F\u6216 /new \u4F1A\u53D6\u6D88\u65E7\u76D1\u542C\u3002\u91CD\u542F\u6216\u91CD\u8FDE\u540E\u4F1A\u81EA\u52A8\u6062\u590D\u672A\u8FC7\u671F\u7684\u76D1\u542C\uFF1B\u53EA\u6709\u672C\u8F6E\u5DF2\u7ED3\u675F\u4E14\u6709\u52A9\u624B\u56DE\u590D\u65F6\u624D\u56DE\u63A8\u6700\u7EC8\u7ED3\u679C\uFF0Cworking\u3001running\u3001blocked\u3001waiting \u7B49\u672A\u7ED3\u675F\u72B6\u6001\u6216\u72B6\u6001\u672A\u77E5\u65F6\u4F1A\u7EE7\u7EED\u7B49\u5F85\uFF08\u5373\u4F7F\u6587\u672C\u76F8\u540C\uFF09\uFF1B\u5931\u8D25\u8F6E\u6B21\u4F1A\u63D0\u524D\u53D1\u9001\u8131\u654F\u7684\u5931\u8D25\u63D0\u793A\uFF08\u82E5 handoff \u4E4B\u540E\u5DF2\u6709\u52A9\u624B\u56DE\u590D\uFF0C\u5373\u4F7F\u72B6\u6001\u4E3A error/failed \u4E5F\u6309\u56DE\u590D\u63A8\u9001\u3001\u4E0D\u53D1\u5931\u8D25\u63D0\u793A\uFF1B\u82E5\u72B6\u6001\u5DF2\u7ED3\u675F\u4F46\u65E0\u52A9\u624B\u56DE\u590D\u4E14\u5B58\u5728\u9519\u8BEF\u6761\u76EE\uFF0C\u5219\u6309\u5931\u8D25\u5904\u7406\u5E76\u53D1\u5931\u8D25\u63D0\u793A\uFF09\uFF1B\u72B6\u6001\u672A\u77E5\u4E14\u6CA1\u6709\u9519\u8BEF\u6761\u76EE\u65F6\u4E00\u76F4\u7B49\u5230\u76D1\u542C\u5230\u671F\uFF0C\u5230\u671F\u540E\u4E0D\u63A8\u9001\u4EFB\u4F55\u5185\u5BB9\uFF1B\u76D1\u542C\u671F\u95F4 Orca \u4F1A\u8BDD\u5173\u95ED\u6216\u4E0D\u53EF\u8FBE\u65F6\u4F1A\u63D0\u524D\u7ED3\u675F\u5E76\u53D1\u9001\u5173\u95ED\u63D0\u793A\uFF0C\u4E0D\u4F1A\u7B49\u5230 30 \u5206\u949F\u3002\u53EF\u5728\u4E0B\u65B9\u81EA\u5B9A\u4E49\u7B49\u5F85\u63D0\u793A\u4E0E\u6700\u7EC8\u7ED3\u679C\u6807\u9898\u3002",
       asyncWaitNoticeDmLabel: "\u81EA\u5B9A\u4E49\u7B49\u5F85\u63D0\u793A\uFF08\u79C1\u804A\uFF09",
       asyncWaitNoticeGroupLabel: "\u81EA\u5B9A\u4E49\u7B49\u5F85\u63D0\u793A\uFF08\u7FA4\u804A\uFF09",
       asyncWaitNoticeDmPlaceholder: "\u6536\u5230\uFF0C\u6211\u8FD8\u5728\u6392\u67E5\u4E2D\uFF0C\u6709\u7ED3\u679C\u4E86\u4F1A\u5728\u8FD9\u91CC\u56DE\u590D\u4F60\u3002",
@@ -2267,6 +2291,8 @@ ${value}` : value;
       bindingSendSuccess: "\u6D88\u606F\u5DF2\u53D1\u9001\u3002",
       bindingSendFailed: "\u53D1\u9001\u5931\u8D25\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002",
       bindingSendTooLong: "\u6D88\u606F\u5185\u5BB9\u4E0D\u80FD\u8D85\u8FC7 {max} \u4E2A\u5B57\u7B26\u3002",
+      bindingSendEmpty: "\u6D88\u606F\u5185\u5BB9\u4E0D\u80FD\u4E3A\u7A7A\u3002",
+      bindingSendPartialHint: "\u4EC5\u90E8\u5206\u6D88\u606F\u5DF2\u53D1\u9001\u3002\u8BF7\u5148\u6838\u5BF9\u76EE\u6807\u4F1A\u8BDD\uFF0C\u4FEE\u6539\u5185\u5BB9\u540E\u518D\u53D1\u9001\u3002",
       bindingSendShortcut: "Ctrl/Cmd+Enter \u53D1\u9001",
       rebindTitle: "\u6539\u7ED1\u5230\u5DF2\u6709 Orca \u4F1A\u8BDD",
       rebindHint: "\u9009\u62E9\u540C\u4E00 Bot \u4E0B\u6253\u5F00\u4E14\u672A\u88AB\u5176\u5B83\u7ED1\u5B9A\u5360\u7528\u7684 Orca \u4F1A\u8BDD\uFF1A",
@@ -2763,7 +2789,7 @@ ${value}` : value;
       capFiles: "Bidirectional file transfer",
       capFilesHint: "On by default. Downloads inbound text/code/log files to a local temp dir (max 3 per message, 2 MB each, extension allowlist and binary probe); the bot can send files with [caption](absolute local path) from the controlled dir (max 20 MB each, 3 per reply).",
       capAsync: "Async push after timeout",
-      capAsyncHint: "On by default. After the wait timeout the task keeps running in Orca and pushes the final reply back here (watch up to 30 minutes, max 20 chats per app). Later messages or /new cancel old watches. Restart or reconnect automatically resumes unexpired watches; failed tasks or a closed Orca chat send a sanitized early notice. Customize the wait notice and final reply title below.",
+      capAsyncHint: "On by default. After the wait timeout the task keeps running in Orca and pushes the final reply back here (watch up to 30 minutes, max 20 chats per app). Later messages or /new cancel old watches. Restart or reconnect automatically resumes unexpired watches; the final reply is pushed only when the turn has settled and has an assistant reply, while unfinished states such as working, running, blocked or waiting (or an unknown state) keep waiting even when the text is unchanged; failed turns send a sanitized failure notice early (if an assistant reply already exists after the handoff, it is pushed as a reply even when the state is error/failed and no failure notice is sent; if the state has settled without an assistant reply but an error entry exists, it is treated as failed and sends a failure notice); an unknown state without an error entry waits until the watch expires and then pushes nothing; if the Orca chat is closed or unreachable during the watch, it ends early with a closed notice instead of waiting 30 minutes. Customize the wait notice and final reply title below.",
       asyncWaitNoticeDmLabel: "Custom wait notice (DM)",
       asyncWaitNoticeGroupLabel: "Custom wait notice (group)",
       asyncWaitNoticeDmPlaceholder: "On it \u2014 still investigating, I'll reply here once I have a result.",
@@ -2917,6 +2943,8 @@ ${value}` : value;
       bindingSendSuccess: "Message sent.",
       bindingSendFailed: "Could not send message; try again.",
       bindingSendTooLong: "Message cannot exceed {max} characters.",
+      bindingSendEmpty: "Message cannot be empty.",
+      bindingSendPartialHint: "Only part of the message was sent. Check the target chat first, then edit the message before sending again.",
       bindingSendShortcut: "Ctrl/Cmd+Enter to send",
       rebindTitle: "Rebind to an Existing Orca Chat",
       rebindHint: "Pick an open Orca chat under the same Bot that is not occupied by another binding:",
@@ -5932,7 +5960,6 @@ ${value}` : value;
     if (filter === "group") return tr("filterGroupCount", { count });
     return tr("filterTopicCount", { count });
   }
-  var MAX_DIRECT_SEND_LENGTH = 2e3;
   function newClientRequestId() {
     try {
       if (typeof globalThis.crypto?.randomUUID === "function") {
@@ -6176,8 +6203,25 @@ ${value}` : value;
       if (!isConnected || props.busyAny) return;
       const key = session.key;
       const raw = sendDrafts[key] ?? "";
-      const text = raw.trim();
-      if (!text) return;
+      const text = normalizeDirectSendText(raw);
+      const signature = directSendSignature(session, raw);
+      const previousState = sendStates[key];
+      if (!text) {
+        setSendStates((current) => {
+          const existing = current[key];
+          return {
+            ...current,
+            [key]: {
+              ...existing ?? { sending: false },
+              sending: false,
+              sent: void 0,
+              error: tr("bindingSendEmpty")
+            }
+          };
+        });
+        return;
+      }
+      if (directSendBlockedByPartial(previousState, signature)) return;
       if (text.length > MAX_DIRECT_SEND_LENGTH) {
         setSendStates((current) => ({
           ...current,
@@ -6188,7 +6232,9 @@ ${value}` : value;
         }));
         return;
       }
-      if (sendStates[key]?.sending) return;
+      if (previousState?.sending) return;
+      const previousRequest = previousState?.requestId && previousState.requestSignature ? { requestId: previousState.requestId, signature: previousState.requestSignature } : void 0;
+      const requestState = resolveDirectSendRequest(previousRequest, signature, newClientRequestId);
       let keyGate = sendGates.get(key);
       if (!keyGate) {
         keyGate = new RequestGeneration();
@@ -6197,19 +6243,32 @@ ${value}` : value;
       const stamp = { mounted: mountedRef.current, profileId: config.id };
       const seq = startSessionRequest(keyGate, stamp, currentView());
       if (seq === null) return;
-      setSendStates((current) => ({ ...current, [key]: { sending: true } }));
+      setSendStates((current) => ({
+        ...current,
+        [key]: {
+          sending: true,
+          requestId: requestState.requestId,
+          requestSignature: requestState.signature
+        }
+      }));
       try {
         const result = await request("mapping.send", {
           ...config.id ? { profileId: config.id } : {},
           key,
           text,
-          clientRequestId: newClientRequestId()
+          clientRequestId: requestState.requestId
         });
         if (!sessionResponseIsCurrent(keyGate, seq, stamp, currentView())) return;
         if (!result.ok) {
           setSendStates((current) => ({
             ...current,
-            [key]: { sending: false, error: result.error ?? tr("bindingSendFailed") }
+            [key]: {
+              sending: false,
+              error: result.error ?? tr("bindingSendFailed"),
+              partial: result.partial === true,
+              requestId: requestState.requestId,
+              requestSignature: requestState.signature
+            }
           }));
           return;
         }
@@ -6220,7 +6279,12 @@ ${value}` : value;
         if (!sessionResponseIsCurrent(keyGate, seq, stamp, currentView())) return;
         setSendStates((current) => ({
           ...current,
-          [key]: { sending: false, error: describeError(failure, tr("bindingSendFailed")) }
+          [key]: {
+            sending: false,
+            error: describeError(failure, tr("bindingSendFailed")),
+            requestId: requestState.requestId,
+            requestSignature: requestState.signature
+          }
         }));
       }
     };
@@ -6274,8 +6338,13 @@ ${value}` : value;
           const previewOpen = expandedPreviews.has(session.key);
           const composerOpen = openComposers.has(session.key);
           const draftText = sendDrafts[session.key] ?? "";
+          const normalizedDraft = normalizeDirectSendText(draftText);
           const sendState = sendStates[session.key];
           const sending = sendState?.sending === true;
+          const sendBlocked = directSendBlockedByPartial(
+            sendState,
+            directSendSignature(session, draftText)
+          );
           return /* @__PURE__ */ u3("article", { class: "binding-card", children: [
             /* @__PURE__ */ u3("div", { class: "binding-head", children: [
               /* @__PURE__ */ u3("div", { class: "binding-source", children: [
@@ -6378,24 +6447,28 @@ ${value}` : value;
                   onInput: (event) => {
                     const value = event.currentTarget.value;
                     setSendDrafts((current) => ({ ...current, [session.key]: value }));
-                    if (sendState?.sent || sendState?.error) {
-                      setSendStates((current) => ({
-                        ...current,
-                        [session.key]: { sending: false }
-                      }));
+                    if (value !== draftText && (sendState?.sent || sendState?.error)) {
+                      setSendStates((current) => {
+                        const existing = current[session.key];
+                        if (!existing) return current;
+                        return {
+                          ...current,
+                          [session.key]: clearDirectSendFeedback(existing)
+                        };
+                      });
                     }
                   },
                   onKeyDown: (event) => {
                     if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
                       event.preventDefault();
-                      void sendDirectMessage(session);
+                      if (!sendBlocked) void sendDirectMessage(session);
                     }
                   }
                 }
               ),
               /* @__PURE__ */ u3("div", { class: "binding-composer-foot", children: [
                 /* @__PURE__ */ u3("span", { class: "setting-hint mono", children: [
-                  draftText.length,
+                  normalizedDraft.length,
                   "/",
                   MAX_DIRECT_SEND_LENGTH,
                   " \xB7 ",
@@ -6417,7 +6490,7 @@ ${value}` : value;
                     {
                       type: "button",
                       class: "btn btn-primary btn-sm",
-                      disabled: !isConnected || sending || props.busyAny || draftText.trim() === "",
+                      disabled: !isConnected || sending || props.busyAny || sendBlocked || normalizedDraft === "",
                       onClick: () => void sendDirectMessage(session),
                       children: sending ? tr("bindingSending") : tr("bindingSendSubmit")
                     }
@@ -6425,6 +6498,7 @@ ${value}` : value;
                 ] })
               ] }),
               sendState?.error ? /* @__PURE__ */ u3(Alert, { tone: "danger", children: sendState.error }) : null,
+              sendBlocked ? /* @__PURE__ */ u3(Alert, { tone: "warning", children: tr("bindingSendPartialHint") }) : null,
               sendState?.sent ? /* @__PURE__ */ u3("div", { class: "binding-send-ok", role: "status", children: tr("bindingSendSuccess") }) : null
             ] }) : null,
             session.busy ? /* @__PURE__ */ u3("p", { class: "field-hint", children: tr("bindingBusyHint") }) : null

@@ -1,7 +1,8 @@
 /** @jsxImportSource preact */
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks'
 import type { JSX } from 'preact'
-import type { SessionBindingView, SessionCandidateView } from '../protocol'
+import { MAX_DIRECT_SEND_LENGTH, type SessionBindingView, type SessionCandidateView } from '../protocol'
+import { normalizeDirectSendText } from '../text'
 import { describeError, request } from './api'
 import { Alert, EmptyState, Modal } from './components'
 import type { ConsoleProps } from './console-props'
@@ -13,7 +14,11 @@ import {
   type BindingScopeFilter
 } from './format'
 import {
+  clearDirectSendFeedback,
+  directSendBlockedByPartial,
+  directSendSignature,
   RequestGeneration,
+  resolveDirectSendRequest,
   sessionResponseIsCurrent,
   startSessionRequest
 } from './state'
@@ -51,12 +56,14 @@ function filterLabel(filter: BindingScopeFilter, count: number, tr: ConsoleProps
   return tr('filterTopicCount', { count })
 }
 
-const MAX_DIRECT_SEND_LENGTH = 2000
-
 interface SendState {
   sending: boolean
   error?: string
   sent?: boolean
+  /** Set when the worker reported that only some cards went out. */
+  partial?: boolean
+  requestId?: string
+  requestSignature?: string
 }
 
 function newClientRequestId(): string {
@@ -322,8 +329,25 @@ export function SessionsTab(props: ConsoleProps): JSX.Element {
     if (!isConnected || props.busyAny) return
     const key = session.key
     const raw = sendDrafts[key] ?? ''
-    const text = raw.trim()
-    if (!text) return
+    const text = normalizeDirectSendText(raw)
+    const signature = directSendSignature(session, raw)
+    const previousState = sendStates[key]
+    if (!text) {
+      setSendStates((current) => {
+        const existing = current[key]
+        return {
+          ...current,
+          [key]: {
+            ...(existing ?? { sending: false }),
+            sending: false,
+            sent: undefined,
+            error: tr('bindingSendEmpty')
+          }
+        }
+      })
+      return
+    }
+    if (directSendBlockedByPartial(previousState, signature)) return
     if (text.length > MAX_DIRECT_SEND_LENGTH) {
       setSendStates((current) => ({
         ...current,
@@ -334,7 +358,13 @@ export function SessionsTab(props: ConsoleProps): JSX.Element {
       }))
       return
     }
-    if (sendStates[key]?.sending) return
+    if (previousState?.sending) return
+
+    const previousRequest =
+      previousState?.requestId && previousState.requestSignature
+        ? { requestId: previousState.requestId, signature: previousState.requestSignature }
+        : undefined
+    const requestState = resolveDirectSendRequest(previousRequest, signature, newClientRequestId)
 
     let keyGate = sendGates.get(key)
     if (!keyGate) {
@@ -345,19 +375,32 @@ export function SessionsTab(props: ConsoleProps): JSX.Element {
     const seq = startSessionRequest(keyGate, stamp, currentView())
     if (seq === null) return
 
-    setSendStates((current) => ({ ...current, [key]: { sending: true } }))
+    setSendStates((current) => ({
+      ...current,
+      [key]: {
+        sending: true,
+        requestId: requestState.requestId,
+        requestSignature: requestState.signature
+      }
+    }))
     try {
       const result = await request('mapping.send', {
         ...(config.id ? { profileId: config.id } : {}),
         key,
         text,
-        clientRequestId: newClientRequestId()
+        clientRequestId: requestState.requestId
       })
       if (!sessionResponseIsCurrent(keyGate, seq, stamp, currentView())) return
       if (!result.ok) {
         setSendStates((current) => ({
           ...current,
-          [key]: { sending: false, error: result.error ?? tr('bindingSendFailed') }
+          [key]: {
+            sending: false,
+            error: result.error ?? tr('bindingSendFailed'),
+            partial: result.partial === true,
+            requestId: requestState.requestId,
+            requestSignature: requestState.signature
+          }
         }))
         return
       }
@@ -368,7 +411,12 @@ export function SessionsTab(props: ConsoleProps): JSX.Element {
       if (!sessionResponseIsCurrent(keyGate, seq, stamp, currentView())) return
       setSendStates((current) => ({
         ...current,
-        [key]: { sending: false, error: describeError(failure, tr('bindingSendFailed')) }
+        [key]: {
+          sending: false,
+          error: describeError(failure, tr('bindingSendFailed')),
+          requestId: requestState.requestId,
+          requestSignature: requestState.signature
+        }
       }))
     }
   }
@@ -434,8 +482,13 @@ export function SessionsTab(props: ConsoleProps): JSX.Element {
               const previewOpen = expandedPreviews.has(session.key)
               const composerOpen = openComposers.has(session.key)
               const draftText = sendDrafts[session.key] ?? ''
+              const normalizedDraft = normalizeDirectSendText(draftText)
               const sendState = sendStates[session.key]
               const sending = sendState?.sending === true
+              const sendBlocked = directSendBlockedByPartial(
+                sendState,
+                directSendSignature(session, draftText)
+              )
               return (
                 <article class="binding-card" key={session.key}>
                   <div class="binding-head">
@@ -564,23 +617,29 @@ export function SessionsTab(props: ConsoleProps): JSX.Element {
                         onInput={(event) => {
                           const value = event.currentTarget.value
                           setSendDrafts((current) => ({ ...current, [session.key]: value }))
-                          if (sendState?.sent || sendState?.error) {
-                            setSendStates((current) => ({
-                              ...current,
-                              [session.key]: { sending: false }
-                            }))
+                          if (value !== draftText && (sendState?.sent || sendState?.error)) {
+                            // Keep partial/requestId/requestSignature so the block
+                            // and dedupe id are judged by the normalized signature.
+                            setSendStates((current) => {
+                              const existing = current[session.key]
+                              if (!existing) return current
+                              return {
+                                ...current,
+                                [session.key]: clearDirectSendFeedback(existing)
+                              }
+                            })
                           }
                         }}
                         onKeyDown={(event) => {
                           if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
                             event.preventDefault()
-                            void sendDirectMessage(session)
+                            if (!sendBlocked) void sendDirectMessage(session)
                           }
                         }}
                       />
                       <div class="binding-composer-foot">
                         <span class="setting-hint mono">
-                          {draftText.length}/{MAX_DIRECT_SEND_LENGTH} · {tr('bindingSendShortcut')}
+                          {normalizedDraft.length}/{MAX_DIRECT_SEND_LENGTH} · {tr('bindingSendShortcut')}
                         </span>
                         <div class="actions">
                           <button
@@ -595,7 +654,11 @@ export function SessionsTab(props: ConsoleProps): JSX.Element {
                             type="button"
                             class="btn btn-primary btn-sm"
                             disabled={
-                              !isConnected || sending || props.busyAny || draftText.trim() === ''
+                              !isConnected ||
+                              sending ||
+                              props.busyAny ||
+                              sendBlocked ||
+                              normalizedDraft === ''
                             }
                             onClick={() => void sendDirectMessage(session)}
                           >
@@ -604,6 +667,9 @@ export function SessionsTab(props: ConsoleProps): JSX.Element {
                         </div>
                       </div>
                       {sendState?.error ? <Alert tone="danger">{sendState.error}</Alert> : null}
+                      {sendBlocked ? (
+                        <Alert tone="warning">{tr('bindingSendPartialHint')}</Alert>
+                      ) : null}
                       {sendState?.sent ? (
                         <div class="binding-send-ok" role="status">
                           {tr('bindingSendSuccess')}

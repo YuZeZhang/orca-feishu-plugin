@@ -85,8 +85,6 @@ export interface AsyncWatch extends AsyncWatchRegistration {
   startedAt: number
   /** Effective TTL for this watch. */
   ttlMs: number
-  /** The newest transcript fingerprint, to detect two stable polls. */
-  lastSignature: string | null
 }
 
 /** The four terminal outcomes recognized by foreground and background waits. */
@@ -161,10 +159,6 @@ export interface AsyncWatchDeps {
     setInterval(handler: () => void, ms: number): ReturnType<typeof setInterval>
     clearInterval(handle: ReturnType<typeof setInterval>): void
   }
-}
-
-function settledState(state: string | null | undefined): boolean {
-  return state !== 'working' && state !== 'running'
 }
 
 function watchAnchor(watch: Pick<AsyncWatch, 'handoffRef' | 'body'>): string {
@@ -299,8 +293,7 @@ export class AsyncWatchRegistry {
     this.watches.set(registration.key, {
       ...registration,
       startedAt,
-      ttlMs,
-      lastSignature: null
+      ttlMs
     })
     this.ensureTimer()
     this.notifyChange()
@@ -349,10 +342,8 @@ export class AsyncWatchRegistry {
   }
 
   /**
-   * Polls every watched transcript once. A reply is pushed when the transcript
-   * changed after our handoff, carries assistant text, and either the state
-   * settled or two consecutive polls are byte-identical (a stuck `working`
-   * state must not hide a complete answer forever).
+   * Polls every watched transcript once. Recheck the turn state even if the
+   * text is unchanged. A tool can run across many polls between messages.
    */
   async pollOnce(): Promise<void> {
     if (this.stopped || this.polling) return
@@ -402,9 +393,6 @@ export class AsyncWatchRegistry {
         if (this.stopped || this.watches.get(watch.key) !== watch) continue
 
         if (reply && Array.isArray(reply.entries)) {
-          const signature = JSON.stringify(transcriptSnapshot(reply.entries))
-          const stable = watch.lastSignature === signature
-          watch.lastSignature = signature
           if (watchChanged(watch, reply.entries)) {
             const anchor = watchAnchor(watch)
             const outcome = resolveTerminalOutcome({
@@ -431,7 +419,6 @@ export class AsyncWatchRegistry {
             if (outcome === 'completed') {
               const text = watchReplyText(watch, reply.entries)
               if (typeof text === 'string' && text.trim()) {
-                if (!settledState(reply.state) && !stable) continue
                 if (this.stopped || this.watches.get(watch.key) !== watch) continue
                 this.watches.delete(watch.key)
                 this.markDelivering(watch.key, 1)
