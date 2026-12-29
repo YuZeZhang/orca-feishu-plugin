@@ -210,7 +210,7 @@ npm audit --omit=dev --audit-level=high
 
 - Committed outputs: `dist/main.mjs` 7,349,796 bytes (~7.01 MiB), `dist/panel.js` 454,862 bytes (~444 KB), `dist/panel.css` 53,652 bytes (~52 KB), `dist/panel.html` 451 bytes. Rebuild and `git diff --exit-code -- dist/` must pass.
 - Six screenshots: 998,118 bytes total (~0.95 MiB), each 1440×960 RGB PNG and ≤253,372 bytes.
-- Local v1.0.0 results: `npm test` 1290 tests (1287 pass, 3 skipped, 0 fail, 50 files); `npm run test:ci` 1077 tests (1074 pass, 3 skipped, 0 fail).
+- Local results on current main: `npm test` 1290 tests (1287 pass, 3 skipped, 0 fail, 50 files); `npm run test:ci` 1077 tests (1074 pass, 3 skipped, 0 fail).
 - CDP self-test (out-of-repo harness against real `dist/panel.*`, synthetic data): 12/12 matrix (light/dark × zh/en × 1440×960, 390×844, 520×800), 60/60 tab checks, 22/22 interaction assertions, browserErrors=0, resourceFailures=0, externalRequests=0, 13 evidence screenshots.
 - No harness, mockup, temp evidence or real credentials are committed; icon/cover binaries are unchanged from the prior baseline.
 
