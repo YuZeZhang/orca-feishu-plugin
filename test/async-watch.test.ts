@@ -297,7 +297,8 @@ function setupBridge(
       memoryStorage({
         mappings: {
           oc_dm_1: { orcaChatId: 'chat-1', updatedAt: 1 },
-          oc_group: { orcaChatId: 'chat-group', updatedAt: 1 }
+          oc_group: { orcaChatId: 'chat-group', updatedAt: 1 },
+          'oc_group\u0000thread:m1': { orcaChatId: 'chat-group', updatedAt: 1 }
         }
       })
     ),
@@ -490,27 +491,51 @@ test('an expired watch never pushes; stop() clears every timer and watch', async
   }
 })
 
-test('two stable polls push even when the state never settles', async () => {
-  const ctx = setupBridge()
+test('a timed-out group turn ignores repeated progress and sends only the final reply in its thread', async () => {
+  const deliveries: Array<Parameters<ChannelPort['send']>> = []
+  const ctx = setupBridge({
+    config: { groupThreadMode: true, groupReplyMode: 'in-place' },
+    channelOverrides: {
+      async send(...args) {
+        deliveries.push(args)
+        return { messageId: 'out-1' }
+      }
+    }
+  })
   try {
-    await ctx.bridge.handleMessage(dm('m1'))
+    await ctx.bridge.handleMessage({
+      ...dm('m1'), chatType: 'group', chatId: 'oc_group', mentionedBot: true
+    })
     await settle(ctx.bridge)
-
+    assert.equal(deliveries.length, 1, 'only the timeout notice')
     const entries = [
       ...OLD,
-      handoffEntry(),
-      { kind: 'message', role: 'assistant', text: 'answer while working' }
+      handoffEntry('user-1', 'hello', 'm1', `${HANDOFF_STATIC_PREFIX}[Feishu group] 群聊 / user-1: hello\n[ref: m1]`),
+      { kind: 'message', role: 'assistant', text: 'still reviewing' }
     ]
     ctx.setReply({ entries, state: 'working' })
+    for (let poll = 0; poll < 3; poll++) {
+      ctx.advance(ASYNC_POLL_INTERVAL_MS)
+      await ctx.bridge.asyncWatcher.pollOnce()
+      assert.equal(deliveries.length, 1, 'progress must not consume the delivery')
+      assert.equal(ctx.bridge.asyncWatcher.size, 1)
+    }
+
+    ctx.advance(15 * 60_000)
+    ctx.setReply({
+      state: 'done',
+      entries: [...entries, { kind: 'message', role: 'assistant', text: 'final report' }]
+    })
     await ctx.bridge.asyncWatcher.pollOnce()
-    assert.equal(
-      ctx.sent.some((record) => 'markdown' in record.input && record.input.markdown.includes('answer while working')),
-      false
-    )
     await ctx.bridge.asyncWatcher.pollOnce()
-    const push = ctx.sent.find((record) => 'markdown' in record.input)
-    assert.ok(push && 'markdown' in push.input)
-    assert.match(push.input.markdown, /answer while working/)
+    assert.equal(ctx.bridge.asyncWatcher.size, 0)
+    assert.equal(deliveries.length, 2)
+    const [target, input, options] = deliveries[1]!
+    assert.equal(target, 'oc_group')
+    assert.deepEqual(options, { replyTo: 'm1', replyInThread: true })
+    assert.ok('markdown' in input)
+    assert.match(input.markdown, /final report$/)
+    assert.doesNotMatch(input.markdown, /still reviewing/)
   } finally {
     ctx.bridge.stop()
   }
@@ -1099,8 +1124,9 @@ test('a recovered ref-only watch detects a changed transcript hash and delivers'
     { kind: 'message', role: 'assistant', text: 'recovered reply' }
   ]
   const delivered: Array<[string, string]> = []
+  let state = 'running'
   const registry = new AsyncWatchRegistry({
-    readReply: async () => ({ state: 'done', entries }),
+    readReply: async () => ({ state, entries }),
     getConfig: () => DEFAULT_CONFIG,
     now: () => 1_000,
     log: () => {},
@@ -1117,6 +1143,12 @@ test('a recovered ref-only watch detects a changed transcript hash and delivers'
     baselineCount: baselineEntries.length,
     baselineEntryHash: hashTranscriptAnchor(transcriptSnapshot(baselineEntries))
   })
+  await registry.pollOnce()
+  await registry.pollOnce()
+  assert.deepEqual(delivered, [])
+  assert.equal(registry.size, 1)
+  // Finalization can be a state-only change with identical text.
+  state = 'done'
   await registry.pollOnce()
   assert.deepEqual(delivered, [['k-ref', 'recovered reply']])
 

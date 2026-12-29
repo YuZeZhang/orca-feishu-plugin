@@ -157,6 +157,8 @@ If `secrets.protection` is `unavailable`, saving secrets is refused; there is no
 
 ## Long tasks, recall, cloud docs
 
+- Final delivery requires an assistant reply after the current handoff and a settled Orca turn. While the bot is working, waiting, blocked or in an unknown state, the bridge keeps watching even if the same text appears in consecutive polls. An expired watch drops the pending progress text.
+
 - Async watch: default on, 20 entries per app, 30-minute TTL, 10 s polling; re-checks current access policy before push, honours location-specific wait copy and reply titles; persisted open-run metadata (no message body/previews) recovers unexpired watches after restart behind four gates (TTL, async push, policy, delivered/recalled idempotency) with four terminal classes.
 - Recall: `im.message.recalled_v1` cancels queued/in-flight/async work in the current process for that exact message id; `RecallRegistry` is memory-only (256 ids, 10 min); queued/recalled before `/new` skips reset; already-sent messages/cards are not retracted; the round's progress card ends with gentler `💬 reply` / `cancelled` wording (decision cards do not use this path; E1).
 - Cloud docs: only `https://` `feishu.cn` / `larksuite.com` `/docx/` `/wiki/` `/docs/` links, max 3; only `docx.v1.document.rawContent` and `wiki.v2.space.getNode` (wiki must be docx); 8 s per call, 12 s total, 12000 chars/doc, 20000 chars total; plain text only, no embedded image/attachment download, no new scopes; wrapped in `<<<FEISHU_DOC …>` boundary; safe notice on failure without blocking.

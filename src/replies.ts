@@ -314,8 +314,8 @@ export type TurnOutcome = 'completed' | 'failed' | 'pending'
 /**
  * Classifies one polled turn anchored to this handoff (ref or full body).
  *
- * - `completed`: an assistant reply exists after our handoff entry.
- * - `failed`: the state settled (not `working`/`running`), no assistant reply
+ * - `completed`: a settled turn has an assistant reply after our handoff.
+ * - `failed`: the state settled, no assistant reply
  *   followed our handoff, and the turn reports an error (`kind: 'error'`
  *   entry after the handoff or state `error`/`failed`).
  * - `pending`: everything else (still working, or settled without reply or
@@ -329,10 +329,13 @@ export function extractTurnOutcome(
   if (!Array.isArray(entries)) return 'pending'
   const start = handoffIndexForRefOrBody(entries, refOrBody)
   if (start < 0) return 'pending'
+  // Orca may repeat a progress message for minutes while tools run. A
+  // missing state is unknown. Keep legacy terminal states and the existing
+  // reply-before-error precedence for hosts that report failures separately.
+  if (state !== 'done' && state !== 'idle' && state !== 'completed' &&
+      state !== 'failed' && state !== 'error') return 'pending'
   const reply = latestAssistantAfter(entries, start)
   if (typeof reply === 'string' && reply.trim()) return 'completed'
-  const settled = state !== 'working' && state !== 'running'
-  if (!settled) return 'pending'
   if (state === 'error' || state === 'failed') return 'failed'
   for (let index = entries.length - 1; index > start; index -= 1) {
     if (entries[index]?.kind === 'error') return 'failed'

@@ -390,6 +390,11 @@ test('extractTurnOutcome distinguishes completed, failed and pending anchored to
     ),
     'completed'
   )
+  const progress = [handoff, { kind: 'message', role: 'assistant', text: 'reviewing' }]
+  for (const state of ['working', 'running', 'waiting', 'blocked', null, undefined]) {
+    assert.equal(extractTurnOutcome(progress, state, 'r1'), 'pending', String(state))
+  }
+  assert.equal(extractTurnOutcome(progress, 'done', 'r1'), 'completed')
   assert.equal(extractTurnOutcome([handoff], 'done', 'r1'), 'pending')
   assert.equal(extractTurnOutcome([handoff], 'working', 'r1'), 'pending')
   assert.equal(extractTurnOutcome([handoff], 'error', 'r1'), 'failed')
