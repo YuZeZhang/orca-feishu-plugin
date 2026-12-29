@@ -380,6 +380,26 @@ test('group relays reject unsafe identifiers, and failed sends allow a retry', a
   assert.equal(attempts, 2)
 })
 
+test('group relay instructions are shell-independent and keep the answer JSON out of the command', async () => {
+  const chat = { id: 'bot-group-member-seat' }
+  const answer = 'Yes "quoted" $(echo hi) & %PATH%'
+  const ctx = service(async () => detail({ chat }))
+  assert.equal((await ctx.svc.answerByNumber(42, answer)).ok, true)
+  const body = ctx.handoffs[0]!.body
+  assert.doesNotMatch(body, /<[^>\n]*>/)
+  assert.doesNotMatch(body, /--body-file\s+<\S+>/)
+  assert.match(body, /文件工具/)
+  assert.match(body, /绝对路径/)
+  assert.match(body, /--body-file BODY_FILE/)
+  const lines = body.split('\n')
+  const command = lines.find((line) => line.includes('orca orchestration send'))
+  assert.ok(command)
+  assert.match(command, /--body-file BODY_FILE/)
+  assert.equal(command.includes('"answer"'), false)
+  assert.equal(command.includes(answer), false)
+  assert.equal(lines.at(-1), JSON.stringify({ itemNumber: 42, askEventId: 'e9', answer }))
+})
+
 test('a numeric answer maps to the option label, other text is sent verbatim', async () => {
   const ctx = service(async () => detail())
   const mapped = await ctx.svc.answerByNumber(42, '1')
