@@ -11566,12 +11566,20 @@ test('mapping.send dedup is scoped per session key within one profile', async ()
     }
   }
   const baseChannel = fakeChannel([])
-  const sentCalls: Array<{ chatId: string; text: string }> = []
+  const sentCalls: Array<{ chatId: string; input: unknown }> = []
+  const deliveredContent = (input: unknown): string => {
+    if (input && typeof input === 'object') {
+      if ('markdown' in input) return String((input as { markdown: unknown }).markdown)
+      if ('card' in input) return JSON.stringify((input as { card: unknown }).card)
+      if ('text' in input) return String((input as { text: unknown }).text)
+    }
+    return ''
+  }
   ;(baseChannel.channel as unknown as Record<string, unknown>).send = async (
     chatId: string,
-    input: { text?: string }
+    input: unknown
   ) => {
-    sentCalls.push({ chatId, text: input.text ?? '' })
+    sentCalls.push({ chatId, input })
     return { messageId: `om_sent_${sentCalls.length}` }
   }
   const host = mockHost({ results: { 'secrets.protection': { status: 'os-keyring' } }, storage })
@@ -11614,6 +11622,11 @@ test('mapping.send dedup is scoped per session key within one profile', async ()
       sentCalls.map((call) => call.chatId),
       ['oc_dm_a', 'oc_dm_b']
     )
+    const contentA = deliveredContent(sentCalls[0]!.input)
+    const contentB = deliveredContent(sentCalls[1]!.input)
+    assert.match(contentA, /session A/)
+    assert.match(contentB, /session B/)
+    assert.notEqual(contentA, contentB)
 
     // The same session key still dedupes its own repeated request id.
     const duplicate = (await worker.request('mapping.send', {
@@ -14450,3 +14463,112 @@ test('mapping.send reports a target_revoked rejection as not sent', async () => 
   }
 })
 
+test('mapping.send accepts exactly 4000 characters in the default smart mode', async () => {
+  const channel = fakeChannel([])
+  const sends: Array<{ input: unknown; options: unknown }> = []
+  Object.assign(channel.channel, {
+    async send(_chat: string, input: unknown, options: unknown) {
+      sends.push({ input, options })
+      return { messageId: `om_${sends.length}` }
+    }
+  })
+  const { worker } = await connectedMappingWorker({
+    storage: {
+      mappings: {
+        oc_limit_smart: {
+          orcaChatId: 'chat-dm',
+          updatedAt: 100,
+          scope: { chatType: 'p2p', botName: 'TestBot' }
+        }
+      }
+    },
+    channel,
+    cli: mappingCli([]).cli
+  })
+  try {
+    const text = 'a'.repeat(4000)
+    const result = (await worker.request('mapping.send', {
+      key: 'oc_limit_smart',
+      text,
+      clientRequestId: 'limit-smart-4000'
+    })) as ActionResult
+    assert.equal(result.ok, true)
+    assert.ok(sends.length >= 1)
+    for (const call of sends) {
+      assert.equal((call.input as { card?: { schema?: string } }).card?.schema, '2.0')
+    }
+  } finally {
+    main.resetRuntimeOverrides()
+    await worker.deactivate()
+  }
+})
+
+test('mapping.send lets the same clientRequestId resend after the 60-second partial cache expires', async () => {
+  const key = 'oc_partial_ttl'
+  const channel = fakeChannel([])
+  const sends: Array<{ input: unknown; options: unknown }> = []
+  let failSecond = true
+  Object.assign(channel.channel, {
+    async send(_chat: string, input: unknown, options: unknown) {
+      sends.push({ input, options })
+      if (failSecond && sends.length === 2) {
+        throw Object.assign(new Error('timeout'), { code: 'send_timeout' })
+      }
+      return { messageId: `om_${sends.length}` }
+    }
+  })
+  const cli = mappingCli([]).cli
+  const { worker } = await connectedMappingWorker({
+    storage: {
+      mappings: {
+        [key]: {
+          orcaChatId: 'chat-dm',
+          updatedAt: 100,
+          scope: { chatType: 'p2p', botName: 'TestBot' }
+        }
+      }
+    },
+    channel,
+    cli,
+    config: { replyCardMode: 'smart' }
+  })
+  let clock = 5_000_000
+  main.setRuntimeOverrides({
+    channelFactory: () => channel.channel,
+    cli: () => cli,
+    now: () => clock
+  })
+  try {
+    const report = Array.from({ length: 5 }, (_, i) =>
+      `## Section ${i}\n\n| Check | Result |\n|---|---|\n| case-${i} | ${'pass '.repeat(85)}|`
+    ).join('\n\n')
+    const first = (await worker.request('mapping.send', {
+      key,
+      text: report,
+      clientRequestId: 'ttl-id'
+    })) as ActionResult
+    assert.equal(first.ok, false)
+    assert.equal(first.partial, true)
+    assert.equal(sends.length, 2)
+    clock += 30_000
+    const cached = (await worker.request('mapping.send', {
+      key,
+      text: report,
+      clientRequestId: 'ttl-id'
+    })) as ActionResult
+    assert.deepEqual(cached, first)
+    assert.equal(sends.length, 2)
+    failSecond = false
+    clock += 30_001
+    const resent = (await worker.request('mapping.send', {
+      key,
+      text: report,
+      clientRequestId: 'ttl-id'
+    })) as ActionResult
+    assert.equal(resent.ok, true)
+    assert.equal(sends.length, 4)
+  } finally {
+    main.resetRuntimeOverrides()
+    await worker.deactivate()
+  }
+})
