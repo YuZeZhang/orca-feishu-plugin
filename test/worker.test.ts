@@ -14053,3 +14053,65 @@ test('v10 card callbacks keep a fixed class order: self-check, stop, multi form,
     await worker.deactivate()
   }
 })
+
+test('mapping.send caches a partial failure by clientRequestId and sends fresh with a new id', async () => {
+  const key = 'oc_partial'
+  const channel = fakeChannel([])
+  const sends: Array<{ input: unknown; options: unknown }> = []
+  let failSecond = true
+  Object.assign(channel.channel, {
+    async send(_chat: string, input: unknown, options: unknown) {
+      sends.push({ input, options })
+      if (failSecond && sends.length === 2) {
+        throw Object.assign(new Error('timeout'), { code: 'send_timeout' })
+      }
+      return { messageId: `om_${sends.length}` }
+    }
+  })
+  const { worker } = await connectedMappingWorker({
+    storage: {
+      mappings: {
+        [key]: {
+          orcaChatId: 'chat-dm',
+          updatedAt: 100,
+          scope: { chatType: 'p2p', botName: 'TestBot' }
+        }
+      }
+    },
+    channel,
+    cli: mappingCli([]).cli,
+    config: { replyCardMode: 'smart' }
+  })
+  try {
+    const longText = Array.from({ length: 5 }, (_, i) =>
+      `## Section ${i}\n\n| Check | Result |\n|---|---|\n| case-${i} | ${'pass '.repeat(85)}|`
+    ).join('\n\n')
+    const first = (await worker.request('mapping.send', {
+      key,
+      text: longText,
+      clientRequestId: 'partial-id'
+    })) as ActionResult
+    assert.equal(first.ok, false)
+    assert.equal(first.partial, true)
+    assert.match(first.error ?? '', /部分/)
+    assert.equal(sends.length, 2)
+    const retried = (await worker.request('mapping.send', {
+      key,
+      text: longText,
+      clientRequestId: 'partial-id'
+    })) as ActionResult
+    assert.deepEqual(retried, first)
+    assert.equal(sends.length, 2)
+    failSecond = false
+    const fresh = (await worker.request('mapping.send', {
+      key,
+      text: longText.replace('pass ', 'okay '),
+      clientRequestId: 'partial-id-2'
+    })) as ActionResult
+    assert.equal(fresh.ok, true)
+    assert.equal(sends.length, 4)
+  } finally {
+    main.resetRuntimeOverrides()
+    await worker.deactivate()
+  }
+})

@@ -3638,6 +3638,7 @@ class FeishuBridgeRuntime {
         )
         result = {
           ok: false,
+          partial: sent > 0,
           error: sent > 0
             ? '仅部分消息已发送，请先检查目标会话，再补发缺失内容。'
             : this.describePanelSendError(error)

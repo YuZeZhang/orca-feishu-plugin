@@ -445,6 +445,8 @@ export interface ActionResult {
   ok: boolean
   /** A sanitized message when `ok` is false. */
   error?: string
+  /** Some messages were delivered before the request failed; never blind-retry. */
+  partial?: boolean
   hasSecret?: boolean
 }
 

@@ -12,6 +12,9 @@ import {
   buildTextSaveInput,
   countDirtyTextKeys,
   decideView,
+  directSendBlockedByPartial,
+  directSendSignature,
+  resolveDirectSendRequest,
   dirtyTextKeys,
   DISCRETE_DRAFT_KEYS,
   draftFromConfig,
@@ -1809,4 +1812,50 @@ test('upgrade links accept only official launcher URLs with clientID and addons'
   ]) {
     assert.equal(isSafeUpgradeUrl(bad), false, bad)
   }
+})
+
+test('direct send reuses its request id while the draft and binding are unchanged', () => {
+  const binding = {
+    key: 'oc_chat\u0000thread:om_root',
+    chatId: 'oc_chat',
+    threadKey: 'om_root',
+    orcaChatId: 'chat-1',
+    botName: 'TestBot'
+  }
+  const signature = directSendSignature(binding, 'hello')
+  let generated = 0
+  const generate = () => `req-${++generated}`
+  const first = resolveDirectSendRequest(undefined, signature, generate)
+  assert.equal(first.requestId, 'req-1')
+  // Retrying the same draft against the same binding keeps the id so the
+  // worker's dedupe cache can answer without replaying delivered cards.
+  const retry = resolveDirectSendRequest(first, signature, generate)
+  assert.equal(retry.requestId, 'req-1')
+  assert.equal(generated, 1)
+  // A content change, binding change, or a fresh state after success gets a new id.
+  const editedSignature = directSendSignature(binding, 'hello edited')
+  assert.notEqual(editedSignature, signature)
+  assert.equal(resolveDirectSendRequest(first, editedSignature, generate).requestId, 'req-2')
+  const reboundSignature = directSendSignature({ ...binding, chatId: 'oc_other' }, 'hello')
+  assert.notEqual(reboundSignature, signature)
+  assert.equal(resolveDirectSendRequest(first, reboundSignature, generate).requestId, 'req-3')
+  assert.equal(resolveDirectSendRequest(undefined, signature, generate).requestId, 'req-4')
+})
+
+test('a partial delivery blocks resending only the unmodified draft', () => {
+  const binding = {
+    key: 'oc_chat',
+    chatId: 'oc_chat',
+    botName: 'TestBot',
+    orcaChatId: 'chat-1'
+  }
+  const signature = directSendSignature(binding, 'report')
+  const state = { partial: true, requestSignature: signature }
+  assert.equal(directSendBlockedByPartial(state, signature), true)
+  assert.equal(
+    directSendBlockedByPartial(state, directSendSignature(binding, 'report edited')),
+    false
+  )
+  assert.equal(directSendBlockedByPartial({ partial: false, requestSignature: signature }, signature), false)
+  assert.equal(directSendBlockedByPartial(undefined, signature), false)
 })

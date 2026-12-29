@@ -9,6 +9,7 @@ import type {
   ProfileStatusView,
   QrDomain,
   QrUpdateEvent,
+  SessionBindingView,
   StatusView
 } from '../protocol'
 import type { ReplyCardMode } from '../reply-card'
@@ -1351,4 +1352,46 @@ export function isSafeReleaseUrl(url: unknown): boolean {
   } catch {
     return false
   }
+}
+
+export interface DirectSendRequestState {
+  requestId: string
+  signature: string
+}
+
+/**
+ * Identity of one direct-send attempt: the binding target plus the raw draft.
+ * Reusing the same `clientRequestId` while this stays unchanged lets the
+ * worker's 60 s dedupe cache answer a retry without replaying delivered cards.
+ */
+export function directSendSignature(
+  binding: Pick<SessionBindingView, 'key' | 'chatId' | 'threadKey' | 'orcaChatId' | 'botName'>,
+  draft: string
+): string {
+  return [
+    binding.key,
+    binding.chatId,
+    binding.threadKey ?? '',
+    binding.orcaChatId,
+    binding.botName ?? '',
+    draft
+  ].join('\u0000')
+}
+
+/** Reuse the request id only while the draft and binding are unchanged. */
+export function resolveDirectSendRequest(
+  previous: DirectSendRequestState | undefined,
+  signature: string,
+  generate: () => string
+): DirectSendRequestState {
+  if (previous && previous.requestId !== '' && previous.signature === signature) return previous
+  return { requestId: generate(), signature }
+}
+
+/** A partial multi-card failure blocks resending the unmodified draft. */
+export function directSendBlockedByPartial(
+  state: { partial?: boolean; requestSignature?: string } | undefined,
+  signature: string
+): boolean {
+  return state?.partial === true && state.requestSignature === signature
 }
