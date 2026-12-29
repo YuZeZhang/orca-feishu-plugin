@@ -183,7 +183,7 @@ export function shouldRetryWithoutThread(error: unknown): boolean {
 export function shouldRetryWithoutThreadOnFormatError(error: unknown): boolean {
   if (errorCodeOf(error) !== 'format_error') return false
   const detail = errorDetailText(error)
-  if (!/reply_in_thread|replyInThread|\bthread\b|\btopic\b|话题/i.test(detail)) return false
+  if (!/reply_in_thread|replyInThread|\bthread\b|\btopic\b|话题|线程/i.test(detail)) return false
   return /support|unsupported|not\s+support|incompatible|invalid|reject|not\s+allowed|disallow|unrecognized|不允许|不支持|无效|失败/i.test(
     detail
   )
