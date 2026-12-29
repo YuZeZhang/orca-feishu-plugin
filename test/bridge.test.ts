@@ -8368,6 +8368,7 @@ function failingForegroundGateway(options: {
   chatClosed?: boolean
   errorText?: string
   chatId?: string
+  state?: string | null
 }): BridgeGateway {
   let handoffSent = false
   return {
@@ -8382,7 +8383,12 @@ function failingForegroundGateway(options: {
       if (!handoffSent) return { text: null, state: 'done', entries: [], limited: false }
       return {
         text: null,
-        state: options.chatClosed ? 'working' : 'error',
+        state:
+          'state' in options
+            ? (options.state as string | null)
+            : options.chatClosed
+              ? 'working'
+              : 'error',
         entries: [
           { kind: 'message', role: 'user', text: 'handoff [ref: m1]' },
           ...(options.chatClosed
@@ -8430,6 +8436,115 @@ test('a foreground failed turn stops waiting early with a sanitized DM notice an
     assert.equal(deliveredRefs.has('m1'), false)
     // Early stop: the 60s virtual wait budget was never consumed.
     assert.equal(clock.now, 3_000_000)
+  } finally {
+    ctx.stateFile.cleanup()
+  }
+})
+
+test('a foreground failed turn with a missing host state stops waiting early with a sanitized DM notice', async () => {
+  const clock = { now: 3_500_000 }
+  const storage = memoryStorage({ mappings: DM_MAPPING })
+  const openRuns = new OpenRunStore(storage, 'default', { now: () => clock.now })
+  const deliveredRefs = new DeliveredRefStore(storage, 'default')
+  const ctx = setup(
+    { bots: [], chats: [] },
+    {
+      // Orca 1.4.326 omits `state` on failed or interrupted turns.
+      gateway: failingForegroundGateway({
+        state: undefined,
+        errorText: `token=${BAD_TOKEN} failed at /tmp/private/stack.txt`
+      }),
+      storage,
+      openRuns,
+      deliveredRefs,
+      now: () => clock.now,
+      sleep: async (ms) => {
+        clock.now += ms
+      },
+      options: { pollIntervalMs: 500, replyTimeoutMs: 60_000 },
+      config: { asyncPushEnabled: true }
+    }
+  )
+  try {
+    assert.deepEqual(await ctx.bridge.handleMessage(dm('m1', 'hello')), { allowed: true, accessLevel: 'full' })
+    await settle(ctx.bridge)
+    const texts = ctx.sent.map(textOf).filter((text): text is string => text !== null)
+    assert.equal(texts.length, 1)
+    assert.ok(texts[0]!.startsWith(NOTIFY.asyncFailed))
+    assert.equal(texts[0]!.includes(NOTIFY.asyncQueued), false)
+    assert.equal(texts[0]!.includes(NOTIFY.timedOut), false)
+    assert.equal(texts[0]!.includes(BAD_TOKEN), false)
+    assert.equal(openRuns.entries().length, 0)
+    assert.equal(deliveredRefs.has('m1'), false)
+    assert.equal(ctx.bridge.asyncWatcher.size, 0)
+    // Early stop: the 60s virtual wait budget was never consumed.
+    assert.equal(clock.now, 3_500_000)
+  } finally {
+    ctx.stateFile.cleanup()
+  }
+})
+
+test('a foreground turn with identical entries finalizes when only the state becomes done', async () => {
+  const clock = { now: 7_000_000 }
+  const storage = memoryStorage({ mappings: DM_MAPPING })
+  const openRuns = new OpenRunStore(storage, 'default', { now: () => clock.now })
+  const deliveredRefs = new DeliveredRefStore(storage, 'default')
+  let handoffBody = ''
+  let handoffSent = false
+  let state: string | null | undefined = 'blocked'
+  let reads = 0
+  const gateway: BridgeGateway = {
+    async listChats() {
+      return [openChat('chat-1')]
+    },
+    async sendHandoff(options) {
+      handoffSent = true
+      handoffBody = options.body
+    },
+    async readReply() {
+      if (!handoffSent) return { text: null, state: 'done', entries: [], limited: false }
+      reads += 1
+      const dynamic = handoffBody
+        .replace(HANDOFF_STATIC_PREFIX, '')
+        .replace(/\n\[ref: m1\]$/, '')
+      return {
+        text: null,
+        state: state as string | null,
+        entries: [
+          handoffEntry(dynamic, 'user-1', 'm1'),
+          { kind: 'message', role: 'assistant', text: 'final answer' }
+        ],
+        limited: false
+      }
+    }
+  }
+  const ctx = setup(
+    { bots: [], chats: [] },
+    {
+      gateway,
+      storage,
+      openRuns,
+      deliveredRefs,
+      now: () => clock.now,
+      sleep: async (ms) => {
+        clock.now += ms
+        // The entries stay byte-identical; only the host state settles.
+        if (reads >= 1) state = 'done'
+      },
+      options: { pollIntervalMs: 500, replyTimeoutMs: 60_000 },
+      config: { asyncPushEnabled: true }
+    }
+  )
+  try {
+    assert.deepEqual(await ctx.bridge.handleMessage(dm('m1', 'hello')), { allowed: true, accessLevel: 'full' })
+    await settle(ctx.bridge)
+    const payloads = ctx.sent.map((record) => JSON.stringify(record.input))
+    assert.equal(payloads.length, 1)
+    assert.ok(payloads[0]!.includes('final answer'))
+    assert.equal(payloads[0]!.includes(NOTIFY.asyncQueued), false)
+    assert.equal(ctx.bridge.asyncWatcher.size, 0)
+    assert.equal(reads, 2)
+    assert.equal(clock.now, 7_000_000 + 500)
   } finally {
     ctx.stateFile.cleanup()
   }

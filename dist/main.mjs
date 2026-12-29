@@ -143965,10 +143965,14 @@ function extractTurnOutcome(entries, state, refOrBody) {
   const start = handoffIndexForRefOrBody(entries, refOrBody);
   if (start < 0) return "pending";
   const reply = latestAssistantAfter(entries, start);
-  if (typeof reply === "string" && reply.trim()) return "completed";
-  const settled = state !== "working" && state !== "running";
-  if (!settled) return "pending";
-  if (state === "error" || state === "failed") return "failed";
+  const hasReply = typeof reply === "string" && reply.trim().length > 0;
+  const finished = state === "done" || state === "idle" || state === "completed";
+  const failed = state === "error" || state === "failed";
+  if (hasReply && (finished || failed)) return "completed";
+  if (failed) return "failed";
+  if (state === "working" || state === "running" || state === "blocked" || state === "waiting") {
+    return "pending";
+  }
   for (let index = entries.length - 1; index > start; index -= 1) {
     if (entries[index]?.kind === "error") return "failed";
   }
@@ -144319,9 +144323,6 @@ function resolveTerminalOutcome(input) {
   if (input.expired === true) return "expired";
   return "pending";
 }
-function settledState(state) {
-  return state !== "working" && state !== "running";
-}
 function watchAnchor(watch) {
   if (typeof watch.handoffRef === "string" && watch.handoffRef.trim()) return watch.handoffRef;
   return typeof watch.body === "string" ? watch.body : "";
@@ -144417,8 +144418,7 @@ var AsyncWatchRegistry = class {
     this.watches.set(registration.key, {
       ...registration,
       startedAt,
-      ttlMs,
-      lastSignature: null
+      ttlMs
     });
     this.ensureTimer();
     this.notifyChange();
@@ -144462,10 +144462,8 @@ var AsyncWatchRegistry = class {
     if (hadWatches) this.notifyChange();
   }
   /**
-   * Polls every watched transcript once. A reply is pushed when the transcript
-   * changed after our handoff, carries assistant text, and either the state
-   * settled or two consecutive polls are byte-identical (a stuck `working`
-   * state must not hide a complete answer forever).
+   * Polls every watched transcript once. Recheck the turn state even if the
+   * text is unchanged. A tool can run across many polls between messages.
    */
   async pollOnce() {
     if (this.stopped || this.polling) return;
@@ -144504,9 +144502,6 @@ var AsyncWatchRegistry = class {
         }
         if (this.stopped || this.watches.get(watch.key) !== watch) continue;
         if (reply && Array.isArray(reply.entries)) {
-          const signature = JSON.stringify(transcriptSnapshot(reply.entries));
-          const stable = watch.lastSignature === signature;
-          watch.lastSignature = signature;
           if (watchChanged(watch, reply.entries)) {
             const anchor = watchAnchor(watch);
             const outcome = resolveTerminalOutcome({
@@ -144532,7 +144527,6 @@ var AsyncWatchRegistry = class {
             if (outcome === "completed") {
               const text2 = watchReplyText(watch, reply.entries);
               if (typeof text2 === "string" && text2.trim()) {
-                if (!settledState(reply.state) && !stable) continue;
                 if (this.stopped || this.watches.get(watch.key) !== watch) continue;
                 this.watches.delete(watch.key);
                 this.markDelivering(watch.key, 1);
@@ -150670,7 +150664,7 @@ ${cleanBody}` : cleanBody;
           const summary = extractTurnFailureSummary(reply.entries, anchor) || (reply.state === "error" || reply.state === "failed" ? reply.state : "");
           return { kind: "failed", outcome: "failed", summary, basic, detail };
         }
-        if (outcome === "completed" && reply.state !== "working" && reply.state !== "running" && transcriptChanged(baseline, reply.entries)) {
+        if (outcome === "completed" && transcriptChanged(baseline, reply.entries)) {
           const text2 = ref ? handoffReplyTextByRef(reply.entries, ref) : handoffReplyText(reply.entries, body);
           if (typeof text2 === "string" && text2.trim()) {
             return { kind: "reply", text: text2, basic, detail };
