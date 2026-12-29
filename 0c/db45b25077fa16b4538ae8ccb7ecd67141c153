@@ -1,0 +1,31 @@
+README.en.md
+  s_4b808c35ba869a::t_083aab9a3f56e9 160-161
+README.md
+  s_4b808c35ba869a::t_4101c1f12c4320 315
+src/async-watch.ts
+  s_4b808c35ba869a::t_c9ba08264c1d23 296,345-346
+src/bridge.ts
+  s_4b808c35ba869a::t_033ac7f1a6222b 3841
+src/replies.ts
+  s_4b808c35ba869a::t_72bd9481782ad3 317-318,332-336
+test/async-watch.test.ts
+  s_4b808c35ba869a::t_bc21d2ab20474c 300-301,494-504,506-508,510,513-514,517-528,531-538,1127,1129,1147-1152
+test/replies.test.ts
+  s_4b808c35ba869a::t_70e6613da59648 393-397
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.57-trip",
+  "base_commit_sha": "0cdb45b25077fa16b4538ae8ccb7ecd67141c153",
+  "prompts": {},
+  "sessions": {
+    "s_4b808c35ba869a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2bb5e-05f3-7e90-a447-aa6f1c34cfc1",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "YuZeZhang <104606532+YuZeZhang@users.noreply.github.com>"
+    }
+  }
+}
